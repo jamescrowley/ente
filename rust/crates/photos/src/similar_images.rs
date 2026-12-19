@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::{
+    dedup::{Addition, RemovalPlan},
     files::{File, Kind},
     ml_db::{MlDb, try_file_id_from_face_id},
     ml_store::{Index, MlStore, Result},
@@ -57,6 +58,50 @@ pub type People = HashMap<i64, BTreeSet<String>>;
 pub struct Candidate {
     pub file_id: i64,
     pub created_at_micros: i64,
+}
+
+pub struct RemovalCandidate<'a> {
+    pub file_id: i64,
+    pub collection_ids: &'a [i64],
+    pub favorite: bool,
+}
+
+/// Keep the first file and every favorite in each ordered group. Where a
+/// collection would lose its last member of the group, add the retained files.
+pub fn plan_removal(groups: &[Vec<RemovalCandidate<'_>>]) -> RemovalPlan {
+    let mut plan = RemovalPlan::default();
+    let mut by_collection = HashMap::<i64, usize>::new();
+    for group in groups {
+        let Some((first, rest)) = group.split_first() else {
+            continue;
+        };
+        let retained: Vec<_> = std::iter::once(first)
+            .chain(rest.iter().filter(|file| file.favorite))
+            .collect();
+        let mut memberships: HashSet<_> = retained
+            .iter()
+            .flat_map(|file| file.collection_ids.iter().copied())
+            .collect();
+        for file in rest.iter().filter(|file| !file.favorite) {
+            plan.trash_ids.push(file.file_id);
+            for &collection_id in file.collection_ids {
+                if !memberships.insert(collection_id) {
+                    continue;
+                }
+                let index = *by_collection.entry(collection_id).or_insert_with(|| {
+                    plan.additions.push(Addition {
+                        collection_id,
+                        file_ids: Vec::new(),
+                    });
+                    plan.additions.len() - 1
+                });
+                plan.additions[index]
+                    .file_ids
+                    .extend(retained.iter().map(|file| file.file_id));
+            }
+        }
+    }
+    plan
 }
 
 pub fn candidate(

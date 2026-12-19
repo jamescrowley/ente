@@ -1130,6 +1130,16 @@ Examples:
   ente photos similar list
   ente photos similar list --threshold 0.02 --sort date";
 
+const SIMILAR_REMOVE_HELP: &str = "Uses the same matching criteria as similar list and refreshes all album memberships before removal.
+Within each matching group, keeps the first photo (favorites first, then largest first) and any other favorites.
+Adds the retained photos to albums that would otherwise lose their membership before moving the extra copies to trash.
+Stops if a required album membership cannot be preserved. Requires network access and machine learning results.
+Processes all matching groups. --dry-run previews the plan; --yes approves removal without prompting.
+JSON: dryRun, retainedIds, trashIds, additions (albumId and fileIds), reclaimableBytes (known sizes of removed files).
+
+Example:
+  ente photos similar remove --threshold 0.02 --dry-run";
+
 const MEMORIES_HELP: &str = "Refreshes Photos data first; --offline reads previously synced data.
 Lists today's memories, as the Ente Photos app picks them for the top of its home screen: On this day, people, trips, themes and earlier years.
 Each memory lists up to 20 files. --limit and --all control how many memories are listed.
@@ -1198,10 +1208,35 @@ pub enum SimilarCommand {
     #[command(about = "List groups of similar photos")]
     #[command(after_long_help = SIMILAR_HELP)]
     List(SimilarListArgs),
+    #[command(about = "Move extra similar photos to trash", after_long_help = SIMILAR_REMOVE_HELP)]
+    Remove {
+        #[command(flatten)]
+        matching: SimilarMatchArgs,
+        #[arg(long, help = "Show the removal plan without changing files")]
+        dry_run: bool,
+        #[arg(long, help = "Approve this change without prompting")]
+        yes: bool,
+    },
 }
 
 #[derive(Args)]
 pub struct SimilarListArgs {
+    #[command(flatten)]
+    pub matching: SimilarMatchArgs,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "ORDER",
+        default_value_t = SimilarSort::Size,
+        help = "Sort groups by total size, newest photo or number of photos"
+    )]
+    pub sort: SimilarSort,
+    #[command(flatten)]
+    pub list: ListArgs,
+}
+
+#[derive(Args)]
+pub struct SimilarMatchArgs {
     #[arg(
         long,
         value_name = "DISTANCE",
@@ -1215,16 +1250,6 @@ pub struct SimilarListArgs {
         help = "Compare every pair of photos instead of using the faster approximate search"
     )]
     pub exact: bool,
-    #[arg(
-        long,
-        value_enum,
-        value_name = "ORDER",
-        default_value_t = SimilarSort::Size,
-        help = "Sort groups by total size, newest photo or number of photos"
-    )]
-    pub sort: SimilarSort,
-    #[command(flatten)]
-    pub list: ListArgs,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

@@ -49,6 +49,7 @@ pub async fn run(command: PhotosCommand, selected: Option<&str>, options: &Optio
         PhotosCommand::Export(args) => return export::run(args, selected, options).await,
         PhotosCommand::Usage => return usage::photos(selected, options).await,
         PhotosCommand::Duplicates { ref command } => duplicates::validate(command, options)?,
+        PhotosCommand::Similar { ref command, .. } => similar::validate(command, options)?,
         PhotosCommand::Album {
             command: AlbumCommand::Invitation { ref command },
         } => invitations::validate(command, options)?,
@@ -621,10 +622,13 @@ async fn similar(
     replica: &mut Replica<'_>,
     options: &Options,
 ) -> Result<()> {
-    let (album_id, incomplete) = sync_files(album, session, replica, options).await?;
-    let SimilarCommand::List(args) = command;
-    similar::list(
-        &args, album_id, incomplete, cache, session, replica, options,
+    let (album_id, mut incomplete) = sync_files(album, session, replica, options).await?;
+    if album_id.is_some() && matches!(command, SimilarCommand::Remove { .. }) {
+        // Trashing a file affects all its albums, even when the search is scoped to one.
+        incomplete |= sync_files(None, session, replica, options).await?.1;
+    }
+    similar::run(
+        command, album_id, incomplete, cache, session, replica, options,
     )
     .await
 }

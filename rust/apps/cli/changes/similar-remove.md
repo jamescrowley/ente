@@ -1,0 +1,1 @@
+- Added `photos similar remove` to clean up visually similar photos while preserving favorites and album memberships.

@@ -4,15 +4,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use ente_core::Session;
+use dialoguer::{Confirm, console::Term};
+use ente_core::{Session, crypto::Key};
 use ente_photos::{
     collections::{Collection, Kind as AlbumKind, Visibility},
+    dedup::{self, RemovalCollection, RemovalFile},
     files::File,
-    similar_images::{self, Candidate},
+    similar_images::{self, Candidate, Group, RemovalCandidate},
 };
+use serde_json::json;
 
 use crate::{
-    args::{Options, SimilarListArgs, SimilarSort},
+    args::{Options, SimilarCommand, SimilarListArgs, SimilarSort},
     core_db::SqliteResult,
     output::{self, SimilarFileView, SimilarGroupView},
 };
@@ -29,13 +32,28 @@ struct Albums {
 
 struct Scope {
     files: HashMap<i64, File>,
+    memberships: HashMap<i64, Vec<i64>>,
     candidates: Vec<Candidate>,
     unreadable: HashMap<i64, anyhow::Error>,
     favorites: HashSet<i64>,
 }
 
-pub async fn list(
-    args: &SimilarListArgs,
+pub fn validate(command: &SimilarCommand, options: &Options) -> Result<()> {
+    if let SimilarCommand::Remove { dry_run, yes, .. } = command {
+        ensure!(
+            !options.offline,
+            "similar photo removal requires network access"
+        );
+        ensure!(
+            *dry_run || *yes || options.can_prompt(),
+            "similar photo removal requires confirmation; supply --yes when running without interactive prompts"
+        );
+    }
+    Ok(())
+}
+
+pub async fn run(
+    command: SimilarCommand,
     album: Option<i64>,
     mut incomplete: bool,
     cache: &mut ml::Cache,
@@ -76,15 +94,19 @@ pub async fn list(
         }
     }
     let people = people::by_file(replica.db, &mut incomplete)?;
-    let groups = cache.similar(&scope.candidates, &people, args.threshold, args.exact)?;
-    let mut views = Vec::with_capacity(groups.len());
-    for group in &groups {
-        let mut files: Vec<&File> = group
-            .file_ids
-            .iter()
-            .filter_map(|id| scope.files.get(id))
-            .collect();
-        files.sort_by(|a, b| {
+    let matching = match &command {
+        SimilarCommand::List(args) => &args.matching,
+        SimilarCommand::Remove { matching, .. } => matching,
+    };
+    let mut groups = cache.similar(
+        &scope.candidates,
+        &people,
+        matching.threshold,
+        matching.exact,
+    )?;
+    for group in &mut groups {
+        group.file_ids.sort_by(|a, b| {
+            let (a, b) = (&scope.files[a], &scope.files[b]);
             let favorite = |file: &File| scope.favorites.contains(&file.id);
             (Reverse(favorite(a)), Reverse(a.size), &a.name, a.id).cmp(&(
                 Reverse(favorite(b)),
@@ -93,6 +115,27 @@ pub async fn list(
                 b.id,
             ))
         });
+    }
+    match command {
+        SimilarCommand::List(args) => {
+            list(&args, &scope, &groups, options)?;
+            ensure!(!incomplete, "similar photos list is incomplete");
+            Ok(())
+        }
+        SimilarCommand::Remove { dry_run, yes, .. } => {
+            ensure!(
+                !incomplete,
+                "similar photos list is incomplete; cannot remove photos"
+            );
+            remove(&scope, &groups, dry_run, yes, session, replica, options).await
+        }
+    }
+}
+
+fn list(args: &SimilarListArgs, scope: &Scope, groups: &[Group], options: &Options) -> Result<()> {
+    let mut views = Vec::with_capacity(groups.len());
+    for group in groups {
+        let files: Vec<_> = group.file_ids.iter().map(|id| &scope.files[id]).collect();
         let newest = files.iter().map(|file| photo_time(file)).max();
         let files = files
             .into_iter()
@@ -111,9 +154,147 @@ pub async fn list(
         SimilarSort::Count => views.sort_by_key(|(_, view)| Reverse(view.files.len())),
     }
     let views: Vec<_> = views.into_iter().map(|(_, view)| view).collect();
-    output::similar(&views, &args.list, options.json)?;
-    ensure!(!incomplete, "similar photos list is incomplete");
-    Ok(())
+    output::similar(&views, &args.list, options.json)
+}
+
+async fn remove(
+    scope: &Scope,
+    groups: &[Group],
+    dry_run: bool,
+    yes: bool,
+    session: &Session,
+    replica: &mut Replica<'_>,
+    options: &Options,
+) -> Result<()> {
+    let albums = replica.collections(None, None, |rows| {
+        rows.map(|row| {
+            let entry = row?;
+            let album = entry
+                .value
+                .with_context(|| format!("album {} is unavailable", entry.id))?;
+            Ok((album.id, album))
+        })
+        .collect::<Result<HashMap<_, _>>>()
+    })?;
+    let candidates: Vec<Vec<_>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .file_ids
+                .iter()
+                .map(|id| RemovalCandidate {
+                    file_id: *id,
+                    collection_ids: &scope.memberships[id],
+                    favorite: scope.favorites.contains(id),
+                })
+                .collect()
+        })
+        .collect();
+    let plan = similar_images::plan_removal(&candidates);
+    let trash: HashSet<_> = plan.trash_ids.iter().copied().collect();
+    for addition in &plan.additions {
+        let album = albums
+            .get(&addition.collection_id)
+            .with_context(|| format!("album {} is unavailable", addition.collection_id))?;
+        ensure!(
+            album.owner_id == session.user_id,
+            "removal would lose membership in album {} owned by another user",
+            album.id
+        );
+    }
+    let mut retained_ids = Vec::new();
+    let mut files = Vec::new();
+    let mut reclaimable_bytes = 0u64;
+    for group in groups
+        .iter()
+        .filter(|group| group.file_ids.iter().any(|id| trash.contains(id)))
+    {
+        for id in &group.file_ids {
+            let file = &scope.files[id];
+            let memberships = &scope.memberships[id];
+            ensure!(
+                memberships.iter().all(|album| albums.contains_key(album)),
+                "file {id} has an unavailable album"
+            );
+            let collection_id = if trash.contains(id) {
+                reclaimable_bytes = reclaimable_bytes
+                    .checked_add(file.size.unwrap_or(0))
+                    .context("similar photo size exceeds the supported range")?;
+                memberships.iter().find(|album| {
+                    albums
+                        .get(*album)
+                        .is_some_and(|a| a.owner_id == session.user_id)
+                })
+            } else {
+                retained_ids.push(id.to_string());
+                memberships.first()
+            }
+            .with_context(|| format!("file {id} has no eligible album"))?;
+            files.push(RemovalFile {
+                id: *id,
+                collection_id: *collection_id,
+                key: Key::from_bytes(*file.key.as_bytes()),
+            });
+            eprintln!(
+                "{} {id} {}",
+                if trash.contains(id) { "trash" } else { "keep" },
+                output::escape_controls(&file.name)
+            );
+        }
+    }
+    for addition in &plan.additions {
+        eprintln!(
+            "Add files {:?} to album {}",
+            addition.file_ids, addition.collection_id
+        );
+    }
+    if !dry_run && !trash.is_empty() {
+        if !yes {
+            ensure!(
+                Confirm::new()
+                    .with_prompt(format!("Move {} similar photos to trash?", trash.len()))
+                    .default(false)
+                    .interact_on(&Term::stderr())?,
+                "cancelled"
+            );
+        }
+        let albums: Vec<_> = albums
+            .into_values()
+            .map(|album| RemovalCollection {
+                id: album.id,
+                key: album.key,
+            })
+            .collect();
+        dedup::execute_removal(session, &plan, &albums, &files, |progress| {
+            eprintln!("Completed {}/{} removal steps.", progress.completed, progress.total);
+        }).await.context("similar photo removal did not finish; some changes may have completed; preview again before retrying")?;
+        replica
+            .sync_collections(session)
+            .await
+            .context("similar photos were moved to trash, but refreshing albums failed")?;
+        let (_, incomplete) = super::sync_files(None, session, replica, options)
+            .await
+            .context("similar photos were moved to trash, but refreshing files failed")?;
+        ensure!(
+            !incomplete,
+            "similar photos were moved to trash, but refreshing albums was incomplete"
+        );
+    }
+    output::action(
+        options.json,
+        &json!({
+            "dryRun": dry_run,
+            "retainedIds": retained_ids,
+            "trashIds": plan.trash_ids.iter().map(i64::to_string).collect::<Vec<_>>(),
+            "additions": plan.additions.iter().map(|addition| json!({"albumId": addition.collection_id.to_string(), "fileIds": addition.file_ids.iter().map(i64::to_string).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "reclaimableBytes": reclaimable_bytes,
+        }),
+        &format!(
+            "{} {} similar photos to trash.",
+            if dry_run { "Would move" } else { "Moved" },
+            trash.len()
+        ),
+    )
 }
 
 fn albums(replica: &Replica<'_>, user_id: i64) -> Result<Albums> {
@@ -152,6 +333,7 @@ fn scope(
     }
     let hidden: HashSet<i64> = albums.hidden.iter().map(|album| album.id).collect();
     let mut files = HashMap::new();
+    let mut memberships = HashMap::new();
     let mut candidates = Vec::new();
     let mut unreadable = HashMap::new();
     let read = |rows: &mut dyn Iterator<Item = SqliteResult<Entry>>| -> Result<()> {
@@ -166,6 +348,7 @@ fn scope(
                         similar_images::candidate(&file, &entry.album_ids, &hidden, user_id)
                     {
                         candidates.push(candidate);
+                        memberships.insert(file.id, entry.album_ids);
                         files.insert(file.id, file);
                     }
                 }
@@ -182,6 +365,7 @@ fn scope(
     }
     Ok(Scope {
         files,
+        memberships,
         candidates,
         unreadable,
         favorites,

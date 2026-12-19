@@ -254,3 +254,123 @@ fn similar_list_groups_photos_against_museum() -> TestResult {
         Ok(())
     })
 }
+
+#[test]
+fn similar_remove_keeps_favorites_and_preserves_album_memberships() -> TestResult {
+    Museum::run_async(|origin| async move {
+        let email = format!("similar-remove-{}@example.org", Uuid::new_v4());
+        let owner = create_account(&origin, &email).await;
+        set_consent(&origin, &owner, true).await;
+        let (alpha, alpha_key) = create_album(&origin, &owner, "Alpha", "album").await;
+        let (beta, beta_key) = create_album(&origin, &owner, "Beta", "album").await;
+        let (favorites, favorites_key) =
+            create_album(&origin, &owner, "Favorites", "favorites").await;
+        let (hidden, hidden_key) = create_album(&origin, &owner, "Hidden", "album").await;
+        set_album_metadata(
+            &origin,
+            &owner,
+            hidden,
+            &hidden_key,
+            "magic-metadata",
+            json!({"visibility": 2}),
+        )
+        .await;
+        let mut files = Vec::new();
+        for (album, collection_key, bytes, hash) in [
+            (favorites, &favorites_key, 40, "favorite-one"),
+            (favorites, &favorites_key, 20, "favorite-two"),
+            (alpha, &alpha_key, 80, "remove"),
+            (hidden, &hidden_key, 100, "hidden"),
+        ] {
+            let (id, key) = upload_fixture(&origin, &owner, album, collection_key, &vec![b'x'; bytes], json!({
+                "title":"Match.jpg", "fileType":0, "creationTime":1_700_000_000_000_000i64, "hash":hash
+            })).await;
+            save_clip(&origin, &owner, id, &key, &tilted(0, 1, 0.0)).await;
+            files.push((id, key));
+        }
+        for index in [0, 1, 3] {
+            export::place(
+                &origin,
+                &owner,
+                alpha,
+                &alpha_key,
+                files[index].0,
+                &files[index].1,
+                "add-files",
+            )
+            .await;
+        }
+        export::place(
+            &origin,
+            &owner,
+            beta,
+            &beta_key,
+            files[2].0,
+            &files[2].1,
+            "add-files",
+        )
+        .await;
+        let home = TestHome::new();
+        login(&home, "photos", &email, &["--host", &origin, "--no-input"]);
+        let retained = json!([files[0].0.to_string(), files[1].0.to_string()]);
+        let trash = json!([files[2].0.to_string()]);
+        let args = [
+            "photos",
+            "similar",
+            "remove",
+            "--album",
+            "Alpha",
+            "--threshold",
+            "0.02",
+        ];
+        let mut preview_args = args.to_vec();
+        preview_args.push("--dry-run");
+        let preview = home.json(&preview_args);
+        assert_eq!(preview["retainedIds"], retained);
+        assert_eq!(preview["trashIds"], trash);
+        assert_eq!(
+            preview["additions"],
+            json!([{"albumId":beta.to_string(),"fileIds":retained}])
+        );
+        let mut remove_args = args.to_vec();
+        remove_args.extend(["--yes", "--no-input"]);
+        let removed = home.json(&remove_args);
+        assert_eq!(removed["trashIds"], trash);
+        for album in [favorites, beta] {
+            let listed = home.json(&[
+                "photos",
+                "file",
+                "list",
+                "--album",
+                &album.to_string(),
+                "--offline",
+            ]);
+            let ids: Vec<_> = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["id"].clone())
+                .collect();
+            assert_eq!(json!(ids), retained);
+        }
+        let hidden_file = home.json(&[
+            "photos",
+            "file",
+            "view",
+            &files[3].0.to_string(),
+            "--album",
+            "Hidden",
+        ]);
+        assert_eq!(hidden_file["id"], files[3].0.to_string());
+        assert_eq!(home.json(&remove_args)["trashIds"], json!([]));
+        let trashed = home.json(&["photos", "api", "/trash/v2/diff", "--query", "sinceTime=0"]);
+        let ids: Vec<_> = trashed["diff"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["file"]["id"].clone())
+            .collect();
+        assert_eq!(ids, [json!(files[2].0)]);
+        Ok(())
+    })
+}

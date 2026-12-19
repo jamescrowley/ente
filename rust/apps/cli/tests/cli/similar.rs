@@ -113,6 +113,13 @@ fn similar_thresholds_outside_the_app_range_are_rejected() {
         let error = failure(&home.run(&["photos", "similar", "list", "--threshold", threshold]));
         assert!(error.contains("--threshold"), "{threshold}: {error}");
     }
+    assert!(
+        failure(&home.run(&["photos", "similar", "remove", "--offline", "--dry-run"]))
+            .contains("requires network access")
+    );
+    assert!(
+        failure(&home.run(&["photos", "similar", "remove", "--no-input"])).contains("supply --yes")
+    );
 }
 
 fn tilted_away(distance: f32) -> Vec<f32> {
@@ -204,16 +211,16 @@ fn album_runs_keep_favorites_and_skip_photos_in_hidden_albums() {
     for album in 1..=3 {
         page(&mut server, album, 10, json!([]), false).create();
     }
-    let consent = consent(&mut server, true, 3);
+    let consent = consent(&mut server, true, 4);
     let people = server
         .mock("GET", "/user-entity/entity/diff")
         .match_query(Matcher::Any)
         .with_body(json!({"diff": []}).to_string())
-        .expect(3)
+        .expect(4)
         .create();
     let rows: Vec<Value> = (1..=5).map(|id| status(id, id, false)).collect();
     let synced = statuses(&mut server, 0, &rows, 1);
-    let caught_up = statuses(&mut server, 5, &[], 2);
+    let caught_up = statuses(&mut server, 5, &[], 3);
     let trips = fetch(
         &mut server,
         &[1, 2],
@@ -253,6 +260,10 @@ fn album_runs_keep_favorites_and_skip_photos_in_hidden_albums() {
         file_ids(&home.json(&["photos", "similar", "list"])),
         [["1", "2"]]
     );
+    let preview = home.json(&["photos", "similar", "remove", "--dry-run"]);
+    assert_eq!(preview["retainedIds"], json!(["1"]));
+    assert_eq!(preview["trashIds"], json!(["2"]));
+    assert_eq!(preview["additions"], json!([]));
     consent.assert();
     people.assert();
     synced.assert();
