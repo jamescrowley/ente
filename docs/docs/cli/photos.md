@@ -661,11 +661,13 @@ ente photos similar list --threshold 0.02 --sort date
 
 Groups are sorted by total size; use `--sort date` to put the group with the newest photo first or `--sort count` for the groups with the most photos. Within a group, favorites come first, then the largest files, and the `DATE` column shows each photo's date as `file list` does. With `--album`, the CLI also refreshes your Favorites and hidden albums; with `--offline`, it uses what the last online run synced. `--exact` compares every pair of photos instead of using the faster approximate search, like the exact search option in the app. Lists show 100 groups; use `--all` or `--limit N` to see more. Listing does not change any of your photos.
 
+Use `--match-by name` to compare only photos with identical displayed names (including edits and capitalization), or `--match-by date-time` to compare photos with the same recorded `dateTime`. Photos without a recorded dateTime are excluded when matching by date-time. Repeat the option to require both fields to match, for example `ente photos similar list --match-by name --match-by date-time --all --json`. Matching metadata restricts the comparison candidates before grouping. The group's distance measures similarity to its reference photo, which may appear anywhere in the returned list.
+
 To remove the extra copies using the same selection rules as the Photos app, preview the plan and then confirm removal:
 
 ```sh
-ente photos similar remove --threshold 0.02 --dry-run
-ente photos similar remove --threshold 0.02
+ente photos similar remove --match-by name --threshold 0.02 --dry-run
+ente photos similar remove --match-by name --threshold 0.02
 ```
 
 `remove` processes all matching groups, keeping the first photo in list order and every favorite. It adds retained photos to albums that would otherwise lose their membership before moving the extra copies to trash. It refreshes all album memberships and stops if a membership cannot be preserved. `--yes` approves removal without prompting and is required for non-interactive removal. Use `--dry-run --json` to get the planned retained and trash IDs, album additions, and reclaimable bytes from removed files with known sizes. Removal requires network access.

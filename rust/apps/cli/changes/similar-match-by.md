@@ -1,0 +1,1 @@
+- Added metadata matching by name and capture date-time to `photos similar list`.

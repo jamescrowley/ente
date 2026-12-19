@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -15,7 +15,7 @@ use ente_photos::{
 use serde_json::json;
 
 use crate::{
-    args::{Options, SimilarCommand, SimilarListArgs, SimilarSort},
+    args::{Options, SimilarCommand, SimilarListArgs, SimilarMatch, SimilarSort},
     core_db::SqliteResult,
     output::{self, SimilarFileView, SimilarGroupView},
 };
@@ -98,12 +98,13 @@ pub async fn run(
         SimilarCommand::List(args) => &args.matching,
         SimilarCommand::Remove { matching, .. } => matching,
     };
-    let mut groups = cache.similar(
-        &scope.candidates,
-        &people,
-        matching.threshold,
-        matching.exact,
-    )?;
+    let partitions = matching_partitions(&scope, &matching.match_by);
+    let partitions: Vec<&[Candidate]> = if matching.match_by.is_empty() {
+        vec![&scope.candidates]
+    } else {
+        partitions.values().map(Vec::as_slice).collect()
+    };
+    let mut groups = cache.similar(&partitions, &people, matching.threshold, matching.exact)?;
     for group in &mut groups {
         group.file_ids.sort_by(|a, b| {
             let (a, b) = (&scope.files[a], &scope.files[b]);
@@ -295,6 +296,34 @@ async fn remove(
             trash.len()
         ),
     )
+}
+
+fn matching_partitions<'a>(
+    scope: &'a Scope,
+    fields: &[SimilarMatch],
+) -> BTreeMap<(Option<&'a str>, Option<&'a str>), Vec<Candidate>> {
+    let mut partitions = BTreeMap::new();
+    if fields.is_empty() {
+        return partitions;
+    }
+    let match_name = fields.contains(&SimilarMatch::Name);
+    let match_date = fields.contains(&SimilarMatch::DateTime);
+    for candidate in &scope.candidates {
+        let file = &scope.files[&candidate.file_id];
+        let date = file.date_time.as_deref().filter(|date| !date.is_empty());
+        if match_date && date.is_none() {
+            continue;
+        }
+        let key = (
+            match_name.then_some(file.name.as_str()),
+            if match_date { date } else { None },
+        );
+        partitions
+            .entry(key)
+            .or_insert_with(Vec::new)
+            .push(*candidate);
+    }
+    partitions
 }
 
 fn albums(replica: &Replica<'_>, user_id: i64) -> Result<Albums> {

@@ -245,6 +245,50 @@ fn similar_list_groups_photos_against_museum() -> TestResult {
         assert_eq!(lines.len(), 4, "{text}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("Showing first 1 results"));
 
+        let mut matched = Vec::new();
+        for (title, date, distance) in [
+            ("Match.jpg", Some("2023-11-14T10:00:00"), 0.015),
+            ("Match.jpg", Some("2023-11-14T10:00:00"), 0.035),
+            ("Match.jpg", None, 0.06),
+            ("Reference.jpg", Some("2023-11-14T10:00:00"), 0.0),
+        ] {
+            let (id, key) = upload_fixture(
+                &origin, &owner, trips, &trips_key, b"matching photo",
+                json!({"title": title, "fileType": 0, "creationTime": 1_800_000_000_000_000i64 + matched.len() as i64}),
+            ).await;
+            if let Some(date) = date {
+                let metadata = blob::encrypt_json(&json!({"dateTime": date}), &key)?;
+                reqwest::Client::new().put(format!("{origin}/files/public-magic-metadata"))
+                    .header("x-auth-token", b64::encode_url_safe(&owner.secrets.token))
+                    .header("x-client-package", "io.ente.photos")
+                    .json(&json!({"metadataList":[{"id":id,"magicMetadata":{
+                        "version":1,"count":1,"data":b64::encode(&metadata.encrypted_data),"header":b64::encode(metadata.decryption_header.as_bytes())
+                    }}]})).send().await?.error_for_status()?;
+            }
+            save_clip(&origin, &owner, id, &key, &tilted(40, 41, distance)).await;
+            matched.push(id);
+        }
+        assert_eq!(
+            members(&groups(&["--match-by", "name", "--threshold", "0.02"])),
+            [("similar".to_owned(), matched[..3].to_vec())]
+        );
+        assert_eq!(
+            members(&groups(&["--match-by", "date-time", "--threshold", "0.02"])),
+            [("similar".to_owned(), vec![matched[0], matched[3]])]
+        );
+        assert_eq!(
+            members(&groups(&[
+                "--match-by",
+                "name",
+                "--match-by",
+                "date-time",
+                "--threshold",
+                "0.02",
+                "--exact"
+            ])),
+            [("similar".to_owned(), matched[..2].to_vec())]
+        );
+
         set_consent(&origin, &owner, false).await;
         assert!(failure(&home.run(&["photos", "similar", "list"])).contains(consent_off));
         assert!(
@@ -320,6 +364,8 @@ fn similar_remove_keeps_favorites_and_preserves_album_memberships() -> TestResul
             "remove",
             "--album",
             "Alpha",
+            "--match-by",
+            "name",
             "--threshold",
             "0.02",
         ];

@@ -173,7 +173,7 @@ fn album_runs_keep_favorites_and_skip_photos_in_hidden_albums() {
         &keys[1],
         b"original",
         &json!({"title": "File 2.jpg", "fileType": 0, "creationTime": 1_700_000_000_000_000i64}),
-        &json!({"dateTime": "2023-11-14T09:30:00"}),
+        &json!({"editedName": "File 1.jpg", "dateTime": "2023-11-14T09:30:00"}),
     )
     .0;
     page(
@@ -260,7 +260,38 @@ fn album_runs_keep_favorites_and_skip_photos_in_hidden_albums() {
         file_ids(&home.json(&["photos", "similar", "list"])),
         [["1", "2"]]
     );
-    let preview = home.json(&["photos", "similar", "remove", "--dry-run"]);
+    assert_eq!(
+        file_ids(&home.json(&[
+            "photos",
+            "similar",
+            "list",
+            "--offline",
+            "--match-by",
+            "name"
+        ])),
+        [["1", "2"]]
+    );
+    assert_eq!(
+        home.json(&[
+            "photos",
+            "similar",
+            "list",
+            "--offline",
+            "--match-by",
+            "name",
+            "--match-by",
+            "date-time"
+        ]),
+        json!([])
+    );
+    let preview = home.json(&[
+        "photos",
+        "similar",
+        "remove",
+        "--match-by",
+        "name",
+        "--dry-run",
+    ]);
     assert_eq!(preview["retainedIds"], json!(["1"]));
     assert_eq!(preview["trashIds"], json!(["2"]));
     assert_eq!(preview["additions"], json!([]));

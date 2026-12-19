@@ -1121,6 +1121,8 @@ Near-identical copies are grouped first, whoever is in them. Then each remaining
 within --threshold of it that show the same people. Each photo is compared with its 100 closest matches among the photos covered.
 A group's distance is the largest distance from the photo it was formed around, and its tier comes from that distance:
 close up to 0.001, similar up to 0.02, related above that.
+--match-by name compares photos with the same displayed filename (case-sensitive). --match-by date-time compares photos with the same recorded dateTime.
+Repeat --match-by to require all the fields to match. Photos without a recorded dateTime are omitted when matching by date-time.
 Files in a group are listed favorites first, then largest first.
 Requires machine learning to be on for your account in the Ente Photos app.
 With --json, returns an array of groups. Fields: tier (close, similar or related); distance (number); sizeBytes (integer); files (array).
@@ -1128,6 +1130,7 @@ Each file has id, name, createdAt (strings); dateTime (string, null when not rec
 
 Examples:
   ente photos similar list
+  ente photos similar list --match-by name --threshold 0.02 --all --json
   ente photos similar list --threshold 0.02 --sort date";
 
 const SIMILAR_REMOVE_HELP: &str = "Uses the same matching criteria as similar list and refreshes all album memberships before removal.
@@ -1138,7 +1141,7 @@ Processes all matching groups. --dry-run previews the plan; --yes approves remov
 JSON: dryRun, retainedIds, trashIds, additions (albumId and fileIds), reclaimableBytes (known sizes of removed files).
 
 Example:
-  ente photos similar remove --threshold 0.02 --dry-run";
+  ente photos similar remove --match-by name --threshold 0.02 --dry-run";
 
 const MEMORIES_HELP: &str = "Refreshes Photos data first; --offline reads previously synced data.
 Lists today's memories, as the Ente Photos app picks them for the top of its home screen: On this day, people, trips, themes and earlier years.
@@ -1239,6 +1242,13 @@ pub struct SimilarListArgs {
 pub struct SimilarMatchArgs {
     #[arg(
         long,
+        value_enum,
+        value_name = "FIELD",
+        help = "Require matching metadata before grouping (repeatable)"
+    )]
+    pub match_by: Vec<SimilarMatch>,
+    #[arg(
+        long,
         value_name = "DISTANCE",
         default_value_t = DEFAULT_DISTANCE,
         value_parser = similar_distance,
@@ -1250,6 +1260,12 @@ pub struct SimilarMatchArgs {
         help = "Compare every pair of photos instead of using the faster approximate search"
     )]
     pub exact: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SimilarMatch {
+    Name,
+    DateTime,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

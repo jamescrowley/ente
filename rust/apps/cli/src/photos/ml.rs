@@ -189,14 +189,14 @@ impl Cache {
 
     pub fn similar(
         &self,
-        candidates: &[Candidate],
+        partitions: &[&[Candidate]],
         people: &People,
         max_distance: f64,
         exact: bool,
     ) -> Result<Vec<Group>> {
-        self.checked(similar_images::groups(
+        self.checked(similar_images::groups_in_partitions(
             &self.store,
-            candidates,
+            partitions,
             people,
             max_distance,
             exact,

@@ -138,8 +138,30 @@ pub fn groups(
     max_distance: f64,
     exact: bool,
 ) -> Result<Vec<Group>> {
-    let photos = Photos::indexed(store, candidates)?;
-    grouped(store, &photos, people, max_distance, exact, true)
+    groups_in_partitions(store, &[candidates], people, max_distance, exact)
+}
+
+/// Group candidates within disjoint partitions, using the same search index.
+pub fn groups_in_partitions(
+    store: &MlStore,
+    partitions: &[&[Candidate]],
+    people: &People,
+    max_distance: f64,
+    exact: bool,
+) -> Result<Vec<Group>> {
+    store.fill_clip_index(false)?;
+    let indexed = store.db().clip_indexed_file_with_version()?;
+    let mut groups = Vec::new();
+    for candidates in partitions {
+        let photos = Photos::from_indexed(candidates, &indexed);
+        if photos.newest_first.len() < 2 {
+            continue;
+        }
+        let matches = neighbors(store, &photos.newest_first, max_distance, exact, true)?;
+        groups.extend(group(&matches, &photos.ids, people, max_distance));
+    }
+    release(store);
+    Ok(groups)
 }
 
 pub fn library_groups(
@@ -215,6 +237,10 @@ impl Photos {
     fn indexed(store: &MlStore, candidates: &[Candidate]) -> Result<Self> {
         store.fill_clip_index(false)?;
         let indexed = store.db().clip_indexed_file_with_version()?;
+        Ok(Self::from_indexed(candidates, &indexed))
+    }
+
+    fn from_indexed(candidates: &[Candidate], indexed: &HashMap<i64, i64>) -> Self {
         let mut newest_first: Vec<Candidate> = candidates
             .iter()
             .copied()
@@ -224,13 +250,13 @@ impl Photos {
             .sort_by_key(|candidate| Reverse((candidate.created_at_micros, candidate.file_id)));
         let mut ids = HashSet::new();
         newest_first.retain(|candidate| ids.insert(candidate.file_id));
-        Ok(Self {
+        Self {
             newest_first: newest_first
                 .into_iter()
                 .map(|candidate| candidate.file_id)
                 .collect(),
             ids,
-        })
+        }
     }
 }
 
