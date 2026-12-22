@@ -6,7 +6,9 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 mod log;
+mod similar_images;
 pub use log::init_logging;
+pub use similar_images::*;
 
 #[napi]
 pub fn init_ort(dylib_path: String) -> Result<()> {
