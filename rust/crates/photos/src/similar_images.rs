@@ -4,6 +4,8 @@ use std::{
     ops::RangeInclusive,
 };
 
+use ente_vecdb::{Match, VecDb};
+
 use crate::{
     dedup::{Addition, RemovalPlan},
     files::{File, Kind},
@@ -164,6 +166,32 @@ pub fn groups_in_partitions(
     Ok(groups)
 }
 
+/// Group eligible photos using an existing CLIP vector index.
+/// Missing keys are skipped, and only candidates participate in the search.
+pub fn groups_in_index(
+    index: &VecDb,
+    candidates: &[Candidate],
+    people: &People,
+    max_distance: f64,
+    exact: bool,
+) -> Result<Vec<Group>> {
+    let photos = Photos::from_candidates(candidates.iter().copied());
+    if photos.newest_first.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: Vec<String> = photos.newest_first.iter().map(i64::to_string).collect();
+    let mut matches = Vec::new();
+    index.for_each_stored_search(
+        &keys,
+        NEIGHBORS,
+        Some(max_distance as f32),
+        exact,
+        true,
+        |key, neighbors| matches.extend(file_neighbors(key, neighbors)),
+    )?;
+    Ok(group(&matches, &photos.ids, people, max_distance))
+}
+
 pub fn library_groups(
     store: &MlStore,
     candidates: &[Candidate],
@@ -241,11 +269,13 @@ impl Photos {
     }
 
     fn from_indexed(candidates: &[Candidate], indexed: &HashMap<i64, i64>) -> Self {
-        let mut newest_first: Vec<Candidate> = candidates
-            .iter()
-            .copied()
-            .filter(|candidate| indexed.contains_key(&candidate.file_id))
-            .collect();
+        Self::from_candidates(candidates.iter().copied().filter(|candidate| {
+            indexed.contains_key(&candidate.file_id)
+        }))
+    }
+
+    fn from_candidates(candidates: impl Iterator<Item = Candidate>) -> Self {
+        let mut newest_first: Vec<Candidate> = candidates.collect();
         newest_first
             .sort_by_key(|candidate| Reverse((candidate.created_at_micros, candidate.file_id)));
         let mut ids = HashSet::new();
@@ -301,17 +331,17 @@ fn neighbors(
     )?;
     Ok(found
         .into_iter()
-        .filter_map(|found| {
-            let neighbors = found
-                .matches
-                .into_iter()
-                .filter_map(|neighbor| {
-                    Some((neighbor.key.parse().ok()?, f64::from(neighbor.distance)))
-                })
-                .collect();
-            Some((found.key.parse().ok()?, neighbors))
-        })
+        .filter_map(|found| file_neighbors(&found.key, found.matches))
         .collect())
+}
+
+fn file_neighbors(key: &str, matches: Vec<Match>) -> Option<(i64, Neighbors)> {
+    let file_id = key.parse().ok()?;
+    let neighbors = matches
+        .into_iter()
+        .filter_map(|neighbor| Some((neighbor.key.parse().ok()?, f64::from(neighbor.distance))))
+        .collect();
+    Some((file_id, neighbors))
 }
 
 fn release(store: &MlStore) {
@@ -471,13 +501,14 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use ente_core::crypto::{Header, Key};
+    use ente_vecdb::{StorageKind, VecDb};
 
     use super::{
         Candidate, Extended, Group, Neighbors, People, Seeds, Tier, candidate, clustered_people,
-        extend_library_groups, group, groups, library_groups,
+        extend_library_groups, group, groups, groups_in_index, library_groups,
     };
     use crate::files::{File, Kind};
-    use crate::ml_db::ClipEmbedding;
+    use crate::ml_db::{ClipEmbedding, VectorPrecision};
     use crate::ml_store::{Index, MlStore};
 
     fn people(entries: &[(i64, &[&str])]) -> People {
@@ -652,6 +683,111 @@ mod tests {
             assert_eq!(groups[0].tier(), Tier::Close, "exact {exact}");
             assert_eq!(groups[1].file_ids, [6, 5], "exact {exact}");
             assert_eq!(groups[1].tier(), Tier::Related, "exact {exact}");
+        }
+    }
+
+    #[test]
+    fn direct_encrypted_index_matches_ml_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = MlStore::open(directory.path().join("ente.ml.db")).unwrap();
+        let mobile_store = MlStore::open_with_precision(
+            directory.path().join("mobile.ml.db"),
+            VectorPrecision::Int8,
+        )
+        .unwrap();
+        let path = directory.path().join("scan.vecdb");
+        let key = Key::generate();
+        let index = VecDb::open_encrypted(&path, 512, None, &key).unwrap();
+        let rows = [
+            clip(1, tilted(0, 1, 0.0)),
+            clip(2, tilted(0, 1, 0.0003)),
+            clip(3, tilted(0, 2, 0.015)),
+            clip(4, tilted(0, 3, 0.0002)), // Excluded candidate.
+            clip(5, tilted(10, 11, 0.0)),
+            clip(6, tilted(10, 11, 0.03)),
+            clip(8, tilted(20, 21, 0.0)),
+            clip(9, tilted(20, 21, 0.015)),
+            clip(10, tilted(20, 22, 0.016)),
+        ];
+        store.db().insert_clip_rows(&rows).unwrap();
+        mobile_store.db().insert_clip_rows(&rows).unwrap();
+        for batch in rows.chunks(3) {
+            let keys = batch
+                .iter()
+                .map(|row| row.file_id.to_string())
+                .collect::<Vec<_>>();
+            let vectors = batch
+                .iter()
+                .map(|row| row.embedding.iter().map(|&value| value as f32).collect())
+                .collect::<Vec<_>>();
+            index.bulk_add(&keys, &vectors).unwrap();
+        }
+        let candidates = newest_first(&[5, 6, 3, 1, 2, 1, 7, 8, 9, 10]);
+        let people = people(&[(2, &["ada"]), (3, &["ada"]), (10, &["grace"])]);
+        for exact in [true, false] {
+            let expected = groups(&store, &candidates, &people, 0.04, exact).unwrap();
+            let actual = groups_in_index(&index, &candidates, &people, 0.04, exact).unwrap();
+            assert_eq!(actual, expected, "exact {exact}");
+            let mobile = groups(&mobile_store, &candidates, &people, 0.04, exact).unwrap();
+            assert_eq!(mobile.len(), actual.len());
+            for (a, b) in actual.iter().zip(&mobile) {
+                assert_eq!(a.file_ids, b.file_ids);
+                assert_eq!(a.tier(), b.tier());
+                assert!((a.furthest_distance - b.furthest_distance).abs() < 0.000001);
+            }
+            assert_eq!(
+                actual.iter().map(Group::tier).collect::<Vec<_>>(),
+                [Tier::Close, Tier::Related, Tier::Similar]
+            );
+        }
+        index.flush().unwrap();
+        drop(index);
+        assert!(VecDb::open(&path, 512, None).is_err());
+        let index = VecDb::open_encrypted(&path, 512, None, &key).unwrap();
+        assert_eq!(
+            groups_in_index(&index, &candidates, &people, 0.04, true).unwrap(),
+            groups(&store, &candidates, &people, 0.04, true).unwrap()
+        );
+        assert!(
+            groups_in_index(&index, &[], &people, 0.04, true)
+                .unwrap()
+                .is_empty()
+        );
+        index.delete().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn storage_precision_near_tier_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let candidates = newest_first(&[1, 2]);
+        for distance in [0.0008, 0.001, 0.0012, 0.019, 0.02, 0.021] {
+            let vectors: Vec<Vec<f32>> = [tilted(0, 1, 0.0), tilted(0, 1, distance)]
+                .into_iter()
+                .map(|vector| vector.into_iter().map(|value| value as f32).collect())
+                .collect();
+            let mut measured = Vec::new();
+            for storage in [StorageKind::F32, StorageKind::I8] {
+                let index = VecDb::open_encrypted(
+                    &directory.path().join("clip.vecdb"),
+                    512,
+                    Some(storage),
+                    &Key::generate(),
+                )
+                .unwrap();
+                index.bulk_add(&["1".into(), "2".into()], &vectors).unwrap();
+                let found =
+                    groups_in_index(&index, &candidates, &People::new(), 0.04, true).unwrap();
+                assert_eq!(found.len(), 1);
+                measured.push((found[0].furthest_distance, found[0].tier()));
+                index.delete().unwrap();
+            }
+            println!(
+                "target {distance:.4}: F32 {:?}, I8 {:?}",
+                measured[0], measured[1]
+            );
+            assert!((measured[0].0 - distance).abs() < 0.000001);
+            assert!((measured[1].0 - measured[0].0).abs() < 0.001);
         }
     }
 

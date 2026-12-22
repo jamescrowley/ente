@@ -3073,12 +3073,16 @@ name = "ente-photos-napi"
 version = "0.0.0"
 dependencies = [
  "ente-assets",
+ "ente-core",
  "ente-ml",
+ "ente-photos",
+ "ente-vecdb",
  "log",
  "napi",
  "napi-build",
  "napi-derive",
  "ort",
+ "tempfile",
 ]
 
 [[package]]
