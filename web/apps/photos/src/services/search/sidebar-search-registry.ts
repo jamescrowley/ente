@@ -113,6 +113,17 @@ const sidebarActions = (): SidebarAction[] => {
             keywords: ["duplicate", "dedupe"],
         },
         {
+            id: "freeUpSpace.similarImages",
+            label: t("similar_images_title"),
+            path: [
+                preferencesCategory,
+                t("free_up_space"),
+                t("similar_images_title"),
+            ],
+            keywords: ["similar", "photos", "duplicates", "copies", "burst"],
+            available: () => isDesktop,
+        },
+        {
             id: "freeUpSpace.largeFiles",
             label: t("large_files_title"),
             path: [
@@ -343,6 +354,7 @@ export const performSidebarAction = async (
 
         case "freeUpSpace.deduplicate":
         case "freeUpSpace.largeFiles":
+        case "freeUpSpace.similarImages":
             ctx.setPendingFreeUpSpaceAction(actionID);
             ctx.showFreeUpSpace();
             return Promise.resolve();

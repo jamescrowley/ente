@@ -39,6 +39,9 @@ vi.mock("../src/components/gallery/sections/cleanup/DuplicatesView", () => ({
 vi.mock("../src/components/gallery/sections/cleanup/LargeFilesView", () => ({
     LargeFilesView: () => null,
 }));
+vi.mock("../src/components/gallery/sections/cleanup/SimilarImagesView", () => ({
+    SimilarImagesView: () => null,
+}));
 vi.mock("ente-new/photos/services/ml", () => ({ isMLSupported: false }));
 
 const fixtureID = "fixture" as GallerySectionID;
@@ -178,4 +181,20 @@ test("temporary search and cleanup retain their underlying destination", () => {
     state = navigationReducer(state, { type: "showAll" });
     expect(activeSectionID(state)).toBe("albums");
     expect(state.overlay).toBeUndefined();
+});
+
+test("Similar images is a cleanup overlay that returns to the originating album", () => {
+    const initial = navigationReducer(initialNavigationState, {
+        type: "showAlbumOverview",
+        albumFilter: "shared",
+    });
+    const opened = navigationReducer(initial, {
+        type: "showCleanup",
+        section: "similar-images",
+    });
+    expect(activeSectionID(opened)).toBe("similar-images");
+    expect(sectionDefinition("similar-images").hasNavigation).toBe(false);
+    expect(navigationReducer(opened, { type: "dismissCleanup" })).toEqual(
+        initial,
+    );
 });

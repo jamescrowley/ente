@@ -10,6 +10,7 @@ import type {
     ElectronMLWorker,
     MLWorkerAnalyzeImageRequest,
     MLWorkerAnalyzeImageResult,
+    SimilarImagesCandidate,
 } from "ente-base/types/ipc";
 import { isNetworkDownloadError } from "ente-gallery/services/download";
 import type { ProcessableUploadItem } from "ente-gallery/services/upload";
@@ -57,6 +58,11 @@ import {
     type RemoteMLData,
 } from "./ml-data";
 import { _suggestionsAndChoicesForPerson, type CGroupPerson } from "./people";
+import {
+    runSimilarImagesScan,
+    type SimilarImagesProgress,
+    type SimilarImagesScanResult,
+} from "./similar-images";
 import type { CLIPMatches, MLWorkerDelegate } from "./worker-types";
 
 export type WorkerState = "init" | "idle" | "tick" | "indexing" | "fetching";
@@ -75,6 +81,13 @@ export class MLWorker {
     public clusteringProgress: ClusteringProgress | undefined;
 
     private electron: ElectronMLWorker | undefined;
+    private similarScan:
+        | {
+              id: string;
+              controller: AbortController;
+              done: Promise<SimilarImagesScanResult>;
+          }
+        | undefined;
     private delegate: MLWorkerDelegate | undefined;
     private liveQ: IndexableItem[] = [];
     private idleTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -94,6 +107,7 @@ export class MLWorker {
     }
 
     private electronPortDidClose() {
+        this.similarScan?.controller.abort();
         // Reject waiters or the main sync would hang forever.
         const onNextIdles = this.onNextIdles;
         this.onNextIdles = [];
@@ -237,6 +251,39 @@ export class MLWorker {
             processableUploadItem: undefined,
             remoteMLData: mlDataByID.get(id),
         }));
+    }
+
+    async scanSimilarImages(
+        id: string,
+        candidates: SimilarImagesCandidate[],
+        onProgress: (progress: SimilarImagesProgress) => void,
+    ) {
+        if (this.similarScan?.controller.signal.aborted) {
+            await this.similarScan.done.catch(() => undefined);
+        }
+        if (this.similarScan || !this.electron) {
+            throw new Error("Similar images scanner is unavailable or busy");
+        }
+        const controller = new AbortController();
+        const done = runSimilarImagesScan(
+            this.electron,
+            id,
+            candidates,
+            controller.signal,
+            onProgress,
+        );
+        this.similarScan = { id, controller, done };
+        try {
+            return await done;
+        } finally {
+            if (this.similarScan.id === id) this.similarScan = undefined;
+        }
+    }
+
+    async cancelSimilarImagesScan(id: string) {
+        if (this.similarScan?.id !== id) return;
+        this.similarScan.controller.abort();
+        await this.electron?.cancelSimilarImagesScan(id);
     }
 
     async clusterFaces(masterKey: string, reason: ClusterFacesReason) {

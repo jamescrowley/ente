@@ -10,6 +10,10 @@ import type { UtilityProcessType } from "../../types/ipc";
 import log, { processUtilityProcessLogMessage } from "../log";
 import { messagePortMainEndpoint } from "../utils/comlink";
 import { mlNativePaths } from "./ml-native";
+import {
+    purgeSimilarImagesScratch,
+    similarImagesScratchRoot,
+} from "./similar-images";
 
 export const terminateUtilityProcesses = () => {
     terminateMLProcessIfRunning();
@@ -29,10 +33,30 @@ export const triggerCreateUtilityProcess = (
     window: BrowserWindow,
 ) => triggerCreateMLUtilityProcess(window);
 
+const recoverSimilarImagesScratch = () => {
+    try {
+        purgeSimilarImagesScratch(
+            similarImagesScratchRoot(app.getPath("userData")),
+        );
+    } catch (error) {
+        log.warn(
+            "Could not remove abandoned similar images scratch data",
+            error,
+        );
+    }
+};
+
+// Recover an interrupted scan even when ML is disabled at startup.
+app.on("ready", recoverSimilarImagesScratch);
+
 const terminateMLProcessIfRunning = () => {
     if (_utilityProcessML) {
         log.debug(() => "Terminating running ML utility process");
         _utilityProcessML.removeAllListeners("exit");
+        _utilityProcessML.once("exit", () => {
+            // A replacement utility process owns the root if it has started.
+            if (!_utilityProcessML) recoverSimilarImagesScratch();
+        });
         _utilityProcessML.kill();
         _utilityProcessML = undefined;
     }
@@ -78,6 +102,12 @@ export const triggerCreateMLUtilityProcess = (window: BrowserWindow) => {
     handleMessagesFromMLUtilityProcess(child);
 
     _utilityProcessML = child;
+    child.once("exit", () => {
+        if (_utilityProcessML === child) {
+            _utilityProcessML = undefined;
+            recoverSimilarImagesScratch();
+        }
+    });
 };
 
 const handleMessagesFromMLUtilityProcess = (child: UtilityProcess) => {

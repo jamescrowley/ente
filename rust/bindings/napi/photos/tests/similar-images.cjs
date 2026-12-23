@@ -79,3 +79,28 @@ test("cleanup after invalid embeddings or an abandoned scan", () =>
         assert.deepEqual(fs.readdirSync(root), []);
         index.close();
     }));
+
+test("synced cgroup faces use shared person conflict and rejection rules", () => {
+    const { similarImagePeople } = require(process.env.ENTE_PHOTOS_NAPI);
+    const record = (id, updatedAt, data) => ({ id, updatedAt, data: JSON.stringify(data) });
+    const assignments = similarImagePeople([
+        record("grace", 5, {
+            assigned: [{ id: "c2", faces: ["10_a", "14_a"] }, { id: "c3", faces: ["15_a"] }],
+        }),
+        record("alan", 9, {
+            // Ignored/hidden people still take part in face matching.
+            name: "(ignored)", isHidden: true,
+            assigned: [{ id: "c3", faces: ["16_a"] }],
+        }),
+        record("ada", 1, {
+            assigned: [{ id: "c1", faces: ["10_a", "11_a", "12_a"] }],
+            rejectedFaceIDs: ["12_a"],
+            manuallyAssigned: [13],
+        }),
+    ]);
+    const byFile = new Map(assignments.map(({ fileId, people }) => [fileId, people]));
+    assert.deepEqual(byFile, new Map([
+        [10, ["ada"]], [11, ["ada"]], [14, ["grace"]],
+        [15, ["alan"]], [16, ["alan"]],
+    ]));
+});

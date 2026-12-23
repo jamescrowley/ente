@@ -145,9 +145,45 @@ export interface ElectronMLWorker {
         request: MLWorkerAnalyzeImageRequest,
     ) => Promise<MLWorkerAnalyzeImageResult>;
     releaseMLRuntime: () => Promise<void>;
+    beginSimilarImagesScan: (id: string) => Promise<void>;
+    addSimilarImagesBatch: (
+        id: string,
+        batch: SimilarImagesBatch,
+    ) => Promise<void>;
+    finishSimilarImagesScan: (
+        id: string,
+        candidates: SimilarImagesCandidate[],
+        people: SimilarImagesPersonRecord[],
+    ) => Promise<SimilarImagesGroup[]>;
+    cancelSimilarImagesScan: (id: string) => Promise<void>;
     computeCLIPTextEmbeddingIfAvailable: (
         text: string,
     ) => Promise<Float32Array | undefined>;
+}
+
+export interface SimilarImagesCandidate {
+    fileId: number;
+    createdAtMicros: number;
+}
+
+export interface SimilarImagesBatch {
+    fileIDs: number[];
+    // One packed 512-dimensional vector for each file ID.
+    embeddings: Float32Array<ArrayBuffer>;
+}
+
+export interface SimilarImagesPersonRecord {
+    id: string;
+    updatedAt: number;
+    data: string;
+}
+
+export type SimilarImagesTier = "close" | "similar" | "related";
+
+export interface SimilarImagesGroup {
+    fileIds: number[];
+    furthestDistance: number;
+    tier: SimilarImagesTier;
 }
 
 export interface MLWorkerAnalyzeImageRequest {
