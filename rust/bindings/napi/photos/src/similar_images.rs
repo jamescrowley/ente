@@ -1,5 +1,5 @@
 use ente_core::crypto::Key;
-use ente_photos::{ml_store::Index, similar_images as shared};
+use ente_photos::{ml_store::Index, people, similar_images as shared};
 use ente_vecdb::VecDb;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -23,6 +23,43 @@ pub struct SimilarImageGroup {
     pub file_ids: Vec<i64>,
     pub furthest_distance: f64,
     pub tier: String,
+}
+
+#[napi(object)]
+pub struct SimilarImagePersonRecord {
+    pub id: String,
+    pub updated_at: i64,
+    pub data: String,
+}
+
+#[napi(object)]
+pub struct SimilarImagePersonAssignment {
+    pub file_id: i64,
+    pub people: Vec<String>,
+}
+
+/// Resolve synced face assignments using the same conflict rules as the CLI.
+#[napi]
+pub fn similar_image_people(
+    records: Vec<SimilarImagePersonRecord>,
+) -> Result<Vec<SimilarImagePersonAssignment>> {
+    let parsed = records
+        .iter()
+        .map(|record| people::Person::from_json(&record.data))
+        .collect::<people::Result<Vec<_>>>()
+        .map_err(native_error)?;
+    Ok(people::face_people(
+        records
+            .iter()
+            .zip(&parsed)
+            .map(|(record, person)| (record.id.as_str(), record.updated_at, person)),
+    )
+    .into_iter()
+    .map(|(file_id, people)| SimilarImagePersonAssignment {
+        file_id,
+        people: people.into_iter().collect(),
+    })
+    .collect())
 }
 
 struct ScratchIndex {

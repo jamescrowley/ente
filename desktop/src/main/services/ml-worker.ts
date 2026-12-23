@@ -5,6 +5,10 @@ import log from "../log-worker";
 import { messagePortMainEndpoint } from "../utils/comlink";
 import { wait } from "../utils/common";
 import { fsStatMtime } from "./fs";
+import {
+    createSimilarImagesScanner,
+    similarImagesScratchRoot,
+} from "./similar-images";
 
 // require(paths.addon) loads this module; the import supplies only its types.
 import type * as MLNativeModule from "../../../rust-bindings";
@@ -19,12 +23,30 @@ process.parentPort.once("message", (e) => {
     loadMLNative(mlNativePaths);
     if (_native) void warmUpClipTextEncoder(_native);
 
+    const { prepare, dispose, ...similarImages } = createSimilarImagesScanner(
+        mlNative,
+        similarImagesScratchRoot(userDataPath()),
+    );
+    try {
+        prepare();
+    } catch (error) {
+        log.warn("Could not recover similar images scratch directory", error);
+    }
+    e.ports[0]!.on("close", () => {
+        try {
+            dispose();
+        } catch (error) {
+            log.warn("Could not dispose similar images scan", error);
+        }
+    });
+
     expose(
         {
             fsStatMtime,
             analyzeImage,
             releaseMLRuntime,
             computeCLIPTextEmbeddingIfAvailable,
+            ...similarImages,
         },
         messagePortMainEndpoint(e.ports[0]!),
     );

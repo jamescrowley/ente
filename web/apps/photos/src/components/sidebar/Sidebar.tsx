@@ -77,6 +77,7 @@ type SidebarProps = ModalVisibilityProps & {
     pendingAction?: SidebarActionID;
     onActionHandled?: (actionID: SidebarActionID) => void;
     onShowLargeFiles: () => void;
+    onShowSimilarImages: () => void;
     onShowDuplicates: () => void;
     setLoading: (loading: boolean) => void;
     collectionNameByID: Map<number, string>;
@@ -90,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onActionHandled,
     setLoading,
     onShowLargeFiles,
+    onShowSimilarImages,
     onShowDuplicates,
     collectionNameByID,
     onAuthenticateUser,
@@ -418,6 +420,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {freeUpSpaceVisibilityProps.open && (
                 <FreeUpSpace
                     onShowLargeFiles={onShowLargeFiles}
+                    onShowSimilarImages={onShowSimilarImages}
                     onShowDuplicates={onShowDuplicates}
                     {...freeUpSpaceVisibilityProps}
                     onRootClose={onClose}

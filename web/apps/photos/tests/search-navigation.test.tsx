@@ -24,7 +24,9 @@ const hidden: SearchOption = {
     previewFiles: [],
 };
 
-const controller = (section: "duplicates" | "large-files") => {
+const controller = (
+    section: "duplicates" | "large-files" | "similar-images",
+) => {
     let navigation = navigationReducer(initialNavigationState, {
         type: "showCleanup",
         section,
@@ -73,7 +75,7 @@ const controller = (section: "duplicates" | "large-files") => {
     };
 };
 
-test.each(["duplicates", "large-files"] as const)(
+test.each(["duplicates", "large-files", "similar-images"] as const)(
     "%s stays open while Hidden authentication is pending or cancelled",
     async (section) => {
         const navigation = controller(section);
@@ -85,7 +87,7 @@ test.each(["duplicates", "large-files"] as const)(
     },
 );
 
-test.each(["duplicates", "large-files"] as const)(
+test.each(["duplicates", "large-files", "similar-images"] as const)(
     "%s exits when Hidden authentication succeeds",
     async (section) => {
         const navigation = controller(section);

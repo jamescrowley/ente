@@ -61,6 +61,10 @@ const openMLDB = async () => {
 
 const mlDB = () => (_mlDB ??= openMLDB());
 
+// Local to the ML worker, where CLIP index mutations and scans run.
+let _clipIndexRevision = 0;
+export const clipIndexRevision = () => _clipIndexRevision;
+
 export const clearMLDB = async () => {
     try {
         if (_mlDB) (await _mlDB).close();
@@ -99,6 +103,7 @@ export const saveIndexes = async (
         tx.objectStore("clip-index").put(clipIndex),
         tx.done,
     ]);
+    _clipIndexRevision++;
 };
 
 const newFileStatus = (fileID: number): FileStatus => ({
@@ -135,6 +140,17 @@ export const savedFaceIndexesForFileIDs = async (
     );
     await tx.done;
     return results.filter((r): r is LocalFaceIndex => r !== undefined);
+};
+
+/** Read only the requested page, and release the transaction before IPC. */
+export const savedCLIPIndexesForFileIDs = async (fileIDs: number[]) => {
+    const db = await mlDB();
+    const tx = db.transaction("clip-index", "readonly");
+    const results = await Promise.all(fileIDs.map((id) => tx.store.get(id)));
+    await tx.done;
+    return results.filter(
+        (index): index is LocalCLIPIndex => index !== undefined,
+    );
 };
 
 export const savedCLIPIndexes = async () => {
@@ -185,6 +201,7 @@ export const updateAssumingLocalFiles = async (
             tx.done,
         ].flat(),
     );
+    if (removedFileIDs.length) _clipIndexRevision++;
 };
 
 export const savedIndexCounts = async () => {

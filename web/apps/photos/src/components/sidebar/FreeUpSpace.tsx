@@ -1,4 +1,5 @@
 import { Stack } from "@mui/material";
+import { isDesktop } from "ente-base/app";
 import {
     TitledNestedSidebarDrawer,
     type NestedSidebarDrawerVisibilityProps,
@@ -10,11 +11,14 @@ import React, { useCallback, useEffect } from "react";
 
 export type FreeUpSpaceAction = Extract<
     SidebarActionID,
-    "freeUpSpace.deduplicate" | "freeUpSpace.largeFiles"
+    | "freeUpSpace.deduplicate"
+    | "freeUpSpace.largeFiles"
+    | "freeUpSpace.similarImages"
 >;
 
 type FreeUpSpaceProps = NestedSidebarDrawerVisibilityProps & {
     onShowLargeFiles: () => void;
+    onShowSimilarImages: () => void;
     onShowDuplicates: () => void;
     pendingAction?: FreeUpSpaceAction;
     onActionHandled?: (action?: FreeUpSpaceAction) => void;
@@ -27,6 +31,7 @@ export const FreeUpSpace: React.FC<FreeUpSpaceProps> = ({
     pendingAction,
     onActionHandled,
     onShowLargeFiles,
+    onShowSimilarImages,
     onShowDuplicates,
 }) => {
     const handleRootClose = useCallback(() => {
@@ -44,6 +49,11 @@ export const FreeUpSpace: React.FC<FreeUpSpaceProps> = ({
         onShowLargeFiles();
     }, [onRootClose, onShowLargeFiles]);
 
+    const handleSimilarImages = useCallback(() => {
+        onRootClose();
+        onShowSimilarImages();
+    }, [onRootClose, onShowSimilarImages]);
+
     useEffect(() => {
         if (!open || !pendingAction) return;
         switch (pendingAction) {
@@ -53,11 +63,15 @@ export const FreeUpSpace: React.FC<FreeUpSpaceProps> = ({
             case "freeUpSpace.largeFiles":
                 handleLargeFiles();
                 break;
+            case "freeUpSpace.similarImages":
+                if (isDesktop) handleSimilarImages();
+                break;
         }
         onActionHandled?.();
     }, [
         handleDeduplicate,
         handleLargeFiles,
+        handleSimilarImages,
         open,
         onActionHandled,
         pendingAction,
@@ -77,6 +91,13 @@ export const FreeUpSpace: React.FC<FreeUpSpaceProps> = ({
                     subtitle={t("duplicates_subtitle")}
                     onClick={handleDeduplicate}
                 />
+                {isDesktop && (
+                    <RowCard
+                        title={t("similar_images_title")}
+                        subtitle={t("similar_images_subtitle")}
+                        onClick={handleSimilarImages}
+                    />
+                )}
                 <RowCard
                     title={t("large_files_title")}
                     subtitle={t("large_files_subtitle")}

@@ -29,7 +29,9 @@ export interface PhotosNavigationActions {
         option: SearchOption | undefined,
         options?: { shouldExitSearchMode?: boolean },
     ) => void;
-    showCleanupView: (view: "large-files" | "duplicates") => void;
+    showCleanupView: (
+        view: "large-files" | "duplicates" | "similar-images",
+    ) => void;
     dismissCleanupView: () => void;
 }
 

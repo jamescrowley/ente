@@ -23,6 +23,7 @@ import { resolveAlbumDestination } from "./albums/album-files";
 import { AlbumsSection } from "./albums/AlbumsSection";
 import { DuplicatesView } from "./cleanup/DuplicatesView";
 import { LargeFilesView } from "./cleanup/LargeFilesView";
+import { SimilarImagesView } from "./cleanup/SimilarImagesView";
 import { FeedSection } from "./feed/FeedSection";
 import { resolveLinksDestination } from "./links/link-selection";
 import { LinksSection } from "./links/LinksSection";
@@ -136,6 +137,14 @@ const largeFilesView: GallerySectionDefinition["View"] = ({
         <LargeFilesView onRemoteFilesPull={operations.onRemoteFilesPull} />
     </GallerySectionLayout>
 );
+const similarImagesView: GallerySectionDefinition["View"] = ({
+    library,
+    presentation,
+}) => (
+    <GallerySectionLayout presentation={presentation}>
+        <SimilarImagesView library={library} />
+    </GallerySectionLayout>
+);
 const feedSelected: NonNullable<
     NonNullable<GallerySectionDefinition["rail"]>["selected"]
 > = (navigation) =>
@@ -208,6 +217,7 @@ export const gallerySections = {
     search: { View: SearchSection, hasNavigation: false },
     duplicates: { hasNavigation: false, View: duplicatesView },
     "large-files": { hasNavigation: false, View: largeFilesView },
+    "similar-images": { hasNavigation: false, View: similarImagesView },
 } satisfies Record<string, GallerySectionDefinition>;
 
 export type GallerySectionID = keyof typeof gallerySections;

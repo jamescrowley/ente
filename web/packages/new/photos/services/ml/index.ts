@@ -3,7 +3,9 @@ import { ensureLocalUser } from "ente-accounts/services/user";
 import { isDesktop } from "ente-base/app";
 import { blobCache } from "ente-base/blob-cache";
 import { ensureElectron } from "ente-base/electron";
+import { newID } from "ente-base/id";
 import log from "ente-base/log";
+import type { SimilarImagesCandidate } from "ente-base/types/ipc";
 import { ComlinkWorker } from "ente-base/worker/comlink-worker";
 import type { ProcessableUploadItem } from "ente-gallery/services/upload";
 import { createUtilityProcess } from "ente-gallery/utils/native-worker";
@@ -35,6 +37,10 @@ import {
     type Person,
     type PersonSuggestionUpdates,
 } from "./people";
+import type {
+    SimilarImagesProgress,
+    SimilarImagesScanResult,
+} from "./similar-images";
 import { MLWorker } from "./worker";
 import type { CLIPMatches } from "./worker-types";
 
@@ -42,6 +48,7 @@ class MLState {
     isMLEnabled = false;
     comlinkWorker: Promise<ComlinkWorker<typeof MLWorker>> | undefined;
     isSyncing = false;
+    cancelSimilarImagesScan: (() => void) | undefined;
     mlStatusListeners: (() => void)[] = [];
     mlStatusSnapshot: MLStatus | undefined;
     peopleStateListeners: (() => void)[] = [];
@@ -84,6 +91,7 @@ const createComlinkWorker = async () => {
 };
 
 export const terminateMLWorker = async () => {
+    _state.cancelSimilarImagesScan?.();
     if (_state.comlinkWorker) {
         await _state.comlinkWorker.then(
             (cw) => cw.terminate(),
@@ -108,6 +116,7 @@ export const initML = () => {
 
 // Terminate the worker first; each context caches its own IDB connection.
 export const logoutML = async () => {
+    _state.cancelSimilarImagesScan?.();
     [..._state.faceCropObjectURLCache.values()].forEach((url) =>
         URL.revokeObjectURL(url),
     );
@@ -155,8 +164,67 @@ const updateIsMLEnabledRemote = (enabled: boolean) =>
 
 export const pullMLStatus = async () => {
     _state.isMLEnabled = await getIsMLEnabledRemote();
+    if (!_state.isMLEnabled) _state.cancelSimilarImagesScan?.();
     setIsMLEnabledLocal(_state.isMLEnabled);
     return updateMLStatusSnapshot();
+};
+
+/** Scan the current account using the existing ML worker and native utility process. */
+export const scanSimilarImages = async (
+    candidates: SimilarImagesCandidate[],
+    onProgress: (progress: SimilarImagesProgress) => void,
+    signal: AbortSignal,
+): Promise<SimilarImagesScanResult> => {
+    const state = _state;
+    if (!isDesktop || !state.isMLEnabled)
+        throw new Error("Machine learning is disabled");
+    if (state.cancelSimilarImagesScan)
+        throw new Error("A similar images scan is already running");
+    const id = newID("similar_");
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    state.cancelSimilarImagesScan = cancel;
+    let remote: Awaited<ReturnType<typeof worker>> | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener(
+            "abort",
+            () => {
+                void remote
+                    ?.cancelSimilarImagesScan(id)
+                    .catch((error: unknown) =>
+                        log.warn("Could not cancel similar images scan", error),
+                    );
+                reject(
+                    new DOMException(
+                        "Similar images scan cancelled",
+                        "AbortError",
+                    ),
+                );
+            },
+            { once: true },
+        );
+    });
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+    const run = async () => {
+        controller.signal.throwIfAborted();
+        remote = await worker();
+        controller.signal.throwIfAborted();
+        return remote.scanSimilarImages(
+            id,
+            candidates,
+            proxy((progress: SimilarImagesProgress) => {
+                if (!controller.signal.aborted) onProgress(progress);
+            }),
+        );
+    };
+    try {
+        return await Promise.race([run(), aborted]);
+    } finally {
+        signal.removeEventListener("abort", cancel);
+        if (state.cancelSimilarImagesScan === cancel)
+            state.cancelSimilarImagesScan = undefined;
+    }
 };
 
 export const mlSync = async (reason: ClusterFacesReason = "ml-sync") => {
