@@ -10,8 +10,10 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    reviewDetails,
     sameReviewLibrary,
     similarImageSelectionSummary,
     similarImagesSnapshot,
@@ -229,7 +231,62 @@ test("format matching partitions original extensions and JPEG includes JPG", asy
     expect((await run("all")).eligible).toBe(4);
 });
 
-const rank = (files: EnteFile[]) => {
+test("same filename scans repeated names independently of other close matches", async () => {
+    const entries = [
+        "IMG_4188.jpg",
+        "img_4188.JPG",
+        "25693409735.jpg",
+        "IMG_4188.png",
+        "IMG_4188.png",
+    ].map((title, index) => {
+        const entry = file(index + 1, 1);
+        entry.metadata.title = title;
+        return entry;
+    });
+    savedCollections.mockResolvedValue(collections);
+    savedFiles.mockResolvedValue([...entries, file(1, 3)]);
+    savedTrash.mockResolvedValue(new Set());
+    scan.mockResolvedValue({ groups: [], checked: 0, stale: false });
+    const run = (format: string) =>
+        findSimilarImages(vi.fn(), new AbortController().signal, format, true);
+    const result = await run("all");
+    expect(result.formats).toEqual(["jpg", "png"]);
+    expect(result.eligible).toBe(4);
+    expect(scan).toHaveBeenLastCalledWith(
+        [
+            { fileId: 5, createdAtMicros: 5000, partition: "4" },
+            { fileId: 4, createdAtMicros: 4000, partition: "4" },
+            { fileId: 2, createdAtMicros: 2000, partition: "1" },
+            { fileId: 1, createdAtMicros: 1000, partition: "1" },
+        ],
+        expect.any(Function),
+        expect.any(AbortSignal),
+    );
+    expect((await run("ext:jpg")).eligible).toBe(2);
+    savedTrash.mockResolvedValue(new Set([2]));
+    expect((await run("ext:jpg")).eligible).toBe(0);
+});
+
+test("same filename respects edited display names and the original format restriction", async () => {
+    const first = file(1, 1);
+    const second = file(2, 1);
+    first.metadata.title = "original.jpg";
+    second.metadata.title = "other.png";
+    for (const entry of [first, second])
+        entry.pubMagicMetadata = {
+            data: { editedName: "Photo.jpg" },
+        } as EnteFile["pubMagicMetadata"];
+    savedCollections.mockResolvedValue(collections);
+    savedFiles.mockResolvedValue([first, second]);
+    savedTrash.mockResolvedValue(new Set());
+    scan.mockResolvedValue({ groups: [], checked: 0, stale: false });
+    const run = (format: string) =>
+        findSimilarImages(vi.fn(), new AbortController().signal, format, true);
+    expect((await run("all")).eligible).toBe(2);
+    expect((await run("same")).eligible).toBe(0);
+});
+
+const rank = (files: EnteFile[], people = new Map<number, string[]>()) => {
     const items = [
         ...similarImagesSnapshot(1, collections, files, new Set()).values(),
     ];
@@ -241,7 +298,7 @@ const rank = (files: EnteFile[]) => {
         totalSize: 0,
         newest: 0,
     } satisfies SimilarImageGroup;
-    return orderSimilarImageItems([group], "best")[0]!;
+    return orderSimilarImageItems([group], "best", people)[0]!;
 };
 
 test("larger GoPro JPEG ranks first, but a saved date on the smaller copy requires review", () => {
@@ -300,6 +357,38 @@ test("favorites take priority, then resolution, with conflicting metadata flagge
     expect(group.items[0]!.file.id).toBe(2);
     expect(group.reviewReasons).toEqual(["conflict", "caption", "location"]);
     expect(rank([small, large, file(3, 3)]).items[0]!.file.id).toBe(3);
+});
+
+test("a single location flags the four-copy group regardless of which copy ranks first", () => {
+    const copies = [1306791, 1119126, 885113, 885067].map((size, i) =>
+        file(i + 1, 1, size),
+    );
+    for (const entry of copies) {
+        entry.metadata.title =
+            entry.id === 1 ? "25693409735.jpg" : "IMG_4188.jpg";
+        entry.pubMagicMetadata = {
+            data: { w: 2272, h: 1704, dateTime: "2006-08-20T18:11:54.000" },
+        } as EnteFile["pubMagicMetadata"];
+    }
+    const located = copies[0]!;
+    located.metadata.latitude = 1;
+    located.metadata.longitude = 2;
+    for (const group of [
+        rank(copies),
+        rank([...copies, file(2, 3, 1119126)]),
+    ]) {
+        expect(group.locatedCount).toBe(1);
+        expect(group.reviewReasons).toEqual(["location"]);
+        expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    }
+    expect(rank(copies).items[0]!.file.id).toBe(1);
+    const other = copies[1]!;
+    other.pubMagicMetadata!.data.lat = 1;
+    other.pubMagicMetadata!.data.long = 2;
+    expect(rank([located, other]).reviewReasons).toEqual([]);
+    other.pubMagicMetadata!.data.long = 3;
+    expect(rank([located, other]).reviewReasons).toEqual(["location"]);
+    expect(rank(copies.slice(2)).reviewReasons).toEqual([]);
 });
 
 test("unchanged background pulls preserve review, but changes to membership, file versions or favorites invalidate it", () => {
@@ -479,4 +568,80 @@ test("one missing replacement among several retained photos blocks trash", async
     );
     expect(await executeSimilarImageRemoval(plan, sync)).toBe("albums");
     expect(moveToTrash).not.toHaveBeenCalled();
+});
+
+test("protect a Live Photo unless a retained copy preserves its motion clip", () => {
+    const still = file(1, 1, 500);
+    const live = file(2, 1, 100, 1, FileType.livePhoto);
+    live.metadata.hash = "image:clip";
+    const group = rank([still, live]);
+    expect(group.reviewReasons).toEqual(["live"]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    const favorite = file(3, 3, 200, 1, FileType.livePhoto);
+    favorite.metadata.videoHash = "clip";
+    expect(rank([still, live, favorite]).reviewReasons).toEqual([]);
+    favorite.metadata.videoHash = "other";
+    expect(rank([still, live, favorite]).reviewReasons).toEqual(["live"]);
+    live.metadata.hash = undefined;
+    expect(rank([still, live, favorite]).reviewReasons).toEqual(["live"]);
+});
+
+test("check saved edits, offsets and camera details against all retained copies", () => {
+    const keeper = file(1, 1, 500);
+    const other = file(2, 1);
+    const dateTime = "2006-08-20T18:11:54.000";
+    keeper.pubMagicMetadata = {
+        data: { dateTime, w: 200, h: 200 },
+    } as EnteFile["pubMagicMetadata"];
+    other.pubMagicMetadata = {
+        data: {
+            dateTime,
+            editedTime: 1156061514000000,
+            editedName: "Holiday.jpg",
+            offsetTime: "+10:00",
+            cameraMake: "Canon",
+            cameraModel: "IXUS",
+        },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([keeper, other]);
+    expect(group.reviewReasons).toEqual([
+        "edited_name",
+        "edited_date",
+        "offset",
+        "camera",
+    ]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    const favorite = file(3, 3);
+    favorite.pubMagicMetadata = other.pubMagicMetadata;
+    expect(rank([keeper, other, favorite]).reviewReasons).toEqual([]);
+    favorite.pubMagicMetadata = {
+        data: {
+            ...other.pubMagicMetadata!.data,
+            offsetTime: "+09:00",
+            cameraModel: "Other",
+        },
+    } as EnteFile["pubMagicMetadata"];
+    expect(rank([keeper, other, favorite]).reviewReasons).toEqual([
+        "offset",
+        "camera",
+    ]);
+    expect(
+        reviewDetails(group.items, new Map(), new Set([1])).reviewReasons,
+    ).toEqual([]);
+});
+
+test("named person assignments are compared by identity and manual choices can change the risk", () => {
+    const people = namedPeopleByFile([
+        { id: "a", name: "Sam", fileIDs: [1, 2] },
+        { id: "b", name: "Sam", fileIDs: [2, 3] },
+        { id: "c", name: undefined, fileIDs: [2] },
+    ]);
+    const group = rank([file(1, 1, 500), file(2, 1)], people);
+    expect(group.reviewReasons).toEqual(["people"]);
+    expect(
+        rank([file(1, 3, 500), file(2, 1), file(3, 3)], people).reviewReasons,
+    ).toEqual([]);
+    expect(
+        reviewDetails(group.items, people, new Set([1])).reviewReasons,
+    ).toEqual([]);
 });

@@ -9,8 +9,10 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    reviewDetails,
     sameReviewLibrary,
     similarImageSelectionSummary,
     sortSimilarImageGroups,
@@ -105,6 +107,7 @@ export const SimilarImagesView: React.FC<
     const [scan, setScan] = useState<ScanState>({ status: "loading" });
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
+    const [sameFilename, setSameFilename] = useState(false);
     const [reviewOnly, setReviewOnly] = useState(false);
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState("all");
@@ -173,6 +176,7 @@ export const SimilarImagesView: React.FC<
             },
             controller.signal,
             format,
+            sameFilename,
         )
             .then((result) => {
                 finished = true;
@@ -192,7 +196,7 @@ export const SimilarImagesView: React.FC<
                 setScan({ status: "failed" });
             });
         return () => controller.abort();
-    }, [enabled, request, user?.id, format]);
+    }, [enabled, request, user?.id, format, sameFilename]);
 
     const viewerAllowed =
         enabled && viewer?.files.every(({ id }) => reviewableIDs.has(id));
@@ -219,6 +223,10 @@ export const SimilarImagesView: React.FC<
     const indexChanged =
         scan.status === "complete" &&
         (scan.result.stale || scan.synced !== synced);
+    const namedPeople = useMemo(
+        () => namedPeopleByFile(library.peopleState?.people ?? []),
+        [library.peopleState],
+    );
     const visibleGroups = useMemo(
         () =>
             orderSimilarImageItems(
@@ -226,8 +234,9 @@ export const SimilarImagesView: React.FC<
                     group.items.every(({ file }) => reviewableIDs.has(file.id)),
                 ) ?? [],
                 keeper,
+                namedPeople,
             ),
-        [result, reviewableIDs, keeper],
+        [result, reviewableIDs, keeper, namedPeople],
     );
     const groups = useMemo(
         () =>
@@ -285,6 +294,16 @@ export const SimilarImagesView: React.FC<
             return;
         }
         const shared = plan.sharedAlbums.size > 0;
+        const risks = new Set(
+            plan.replacements.flatMap(
+                ({ retained, removed }) =>
+                    reviewDetails(
+                        [...retained, ...removed],
+                        namedPeople,
+                        selected,
+                    ).reviewReasons,
+            ),
+        );
         showMiniDialog({
             kind: "warning",
             nonReplaceable: true,
@@ -299,6 +318,18 @@ export const SimilarImagesView: React.FC<
                     ) && (
                         <Typography>
                             {t("similar_images_trash_multiple")}
+                        </Typography>
+                    )}
+                    {!!risks.size && (
+                        <Typography color="warning.main">
+                            {t("similar_images_trash_metadata")}{" "}
+                            {[...risks]
+                                .map((reason) =>
+                                    reason === "conflict"
+                                        ? t("similar_images_trash_dates")
+                                        : t(`similar_images_review_${reason}`),
+                                )
+                                .join(" · ")}
                         </Typography>
                     )}
                     {shared && (
@@ -589,18 +620,6 @@ export const SimilarImagesView: React.FC<
                                     {t("similar_images_keep_best")}
                                 </MenuItem>
                             </TextField>
-                            <FormControlLabel
-                                sx={{ m: 0 }}
-                                control={
-                                    <Checkbox
-                                        checked={reviewOnly}
-                                        onChange={(_, checked) =>
-                                            setReviewOnly(checked)
-                                        }
-                                    />
-                                }
-                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
-                            />
                             <TextField
                                 select
                                 size="small"
@@ -624,13 +643,44 @@ export const SimilarImagesView: React.FC<
                                 </MenuItem>
                             </TextField>
                         </Stack>
+                        <Stack
+                            direction="row"
+                            sx={{ gap: 1, flexWrap: "wrap" }}
+                        >
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={sameFilename}
+                                        onChange={(_, checked) =>
+                                            setSameFilename(checked)
+                                        }
+                                    />
+                                }
+                                label={t("similar_images_same_filename")}
+                            />
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={reviewOnly}
+                                        onChange={(_, checked) =>
+                                            setReviewOnly(checked)
+                                        }
+                                    />
+                                }
+                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
+                            />
+                        </Stack>
                     </Stack>
                     {groups.length === 0 ? (
                         <CenteredFill>
                             <Typography sx={{ color: "text.muted" }}>
                                 {result!.checked === 0 && result!.eligible > 0
                                     ? t("similar_images_no_indexes")
-                                    : t("similar_images_no_groups")}
+                                    : sameFilename && !result!.eligible
+                                      ? t("similar_images_no_repeat_names")
+                                      : t("similar_images_no_groups")}
                             </Typography>
                         </CenteredFill>
                     ) : (
@@ -798,6 +848,23 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
     data,
 }) => {
     const group = data.groups[index]!;
+    const labels = group.reviewReasons
+        ?.map((reason) => {
+            if (reason === "conflict" && group.dateSpanMs)
+                return t("similar_images_review_conflict", {
+                    gap: formatPhotoTimeSpan(group.dateSpanMs, i18n.language),
+                });
+            if (
+                reason === "location" &&
+                group.locatedCount !== group.items.length
+            )
+                return t("similar_images_review_location_count", {
+                    located: group.locatedCount,
+                    total: group.items.length,
+                });
+            return t(`similar_images_review_${reason}`);
+        })
+        .join(" · ");
     const retained = group.items.filter(
         ({ file }) => !data.selected.has(file.id),
     ).length;
@@ -815,20 +882,14 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                 <Typography variant="small" sx={{ color: "text.muted" }}>
                     {formattedByteSize(group.totalSize)}
                 </Typography>
-                {!!group.reviewReasons?.length && (
-                    <Typography variant="small" color="warning.main" noWrap>
-                        {group.reviewReasons
-                            .map((reason) =>
-                                reason === "conflict" && group.dateSpanMs
-                                    ? t("similar_images_review_conflict", {
-                                          gap: formatPhotoTimeSpan(
-                                              group.dateSpanMs,
-                                              i18n.language,
-                                          ),
-                                      })
-                                    : t(`similar_images_review_${reason}`),
-                            )
-                            .join(" · ")}
+                {labels && (
+                    <Typography
+                        variant="small"
+                        color="warning.main"
+                        noWrap
+                        title={labels}
+                    >
+                        {labels}
                     </Typography>
                 )}
             </Stack>
