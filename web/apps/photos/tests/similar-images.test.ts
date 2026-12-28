@@ -10,8 +10,10 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    reviewDetails,
     sameReviewLibrary,
     similarImageSelectionSummary,
     similarImagesSnapshot,
@@ -284,7 +286,7 @@ test("same filename respects edited display names and the original format restri
     expect((await run("same")).eligible).toBe(0);
 });
 
-const rank = (files: EnteFile[]) => {
+const rank = (files: EnteFile[], people = new Map<number, string[]>()) => {
     const items = [
         ...similarImagesSnapshot(1, collections, files, new Set()).values(),
     ];
@@ -296,7 +298,7 @@ const rank = (files: EnteFile[]) => {
         totalSize: 0,
         newest: 0,
     } satisfies SimilarImageGroup;
-    return orderSimilarImageItems([group], "best")[0]!;
+    return orderSimilarImageItems([group], "best", people)[0]!;
 };
 
 test("larger GoPro JPEG ranks first, but a saved date on the smaller copy requires review", () => {
@@ -566,4 +568,80 @@ test("one missing replacement among several retained photos blocks trash", async
     );
     expect(await executeSimilarImageRemoval(plan, sync)).toBe("albums");
     expect(moveToTrash).not.toHaveBeenCalled();
+});
+
+test("protect a Live Photo unless a retained copy preserves its motion clip", () => {
+    const still = file(1, 1, 500);
+    const live = file(2, 1, 100, 1, FileType.livePhoto);
+    live.metadata.hash = "image:clip";
+    const group = rank([still, live]);
+    expect(group.reviewReasons).toEqual(["live"]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    const favorite = file(3, 3, 200, 1, FileType.livePhoto);
+    favorite.metadata.videoHash = "clip";
+    expect(rank([still, live, favorite]).reviewReasons).toEqual([]);
+    favorite.metadata.videoHash = "other";
+    expect(rank([still, live, favorite]).reviewReasons).toEqual(["live"]);
+    live.metadata.hash = undefined;
+    expect(rank([still, live, favorite]).reviewReasons).toEqual(["live"]);
+});
+
+test("check saved edits, offsets and camera details against all retained copies", () => {
+    const keeper = file(1, 1, 500);
+    const other = file(2, 1);
+    const dateTime = "2006-08-20T18:11:54.000";
+    keeper.pubMagicMetadata = {
+        data: { dateTime, w: 200, h: 200 },
+    } as EnteFile["pubMagicMetadata"];
+    other.pubMagicMetadata = {
+        data: {
+            dateTime,
+            editedTime: 1156061514000000,
+            editedName: "Holiday.jpg",
+            offsetTime: "+10:00",
+            cameraMake: "Canon",
+            cameraModel: "IXUS",
+        },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([keeper, other]);
+    expect(group.reviewReasons).toEqual([
+        "edited_name",
+        "edited_date",
+        "offset",
+        "camera",
+    ]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    const favorite = file(3, 3);
+    favorite.pubMagicMetadata = other.pubMagicMetadata;
+    expect(rank([keeper, other, favorite]).reviewReasons).toEqual([]);
+    favorite.pubMagicMetadata = {
+        data: {
+            ...other.pubMagicMetadata!.data,
+            offsetTime: "+09:00",
+            cameraModel: "Other",
+        },
+    } as EnteFile["pubMagicMetadata"];
+    expect(rank([keeper, other, favorite]).reviewReasons).toEqual([
+        "offset",
+        "camera",
+    ]);
+    expect(
+        reviewDetails(group.items, new Map(), new Set([1])).reviewReasons,
+    ).toEqual([]);
+});
+
+test("named person assignments are compared by identity and manual choices can change the risk", () => {
+    const people = namedPeopleByFile([
+        { id: "a", name: "Sam", fileIDs: [1, 2] },
+        { id: "b", name: "Sam", fileIDs: [2, 3] },
+        { id: "c", name: undefined, fileIDs: [2] },
+    ]);
+    const group = rank([file(1, 1, 500), file(2, 1)], people);
+    expect(group.reviewReasons).toEqual(["people"]);
+    expect(
+        rank([file(1, 3, 500), file(2, 1), file(3, 3)], people).reviewReasons,
+    ).toEqual([]);
+    expect(
+        reviewDetails(group.items, people, new Set([1])).reviewReasons,
+    ).toEqual([]);
 });

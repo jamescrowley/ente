@@ -9,8 +9,10 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    reviewDetails,
     sameReviewLibrary,
     similarImageSelectionSummary,
     sortSimilarImageGroups,
@@ -221,6 +223,10 @@ export const SimilarImagesView: React.FC<
     const indexChanged =
         scan.status === "complete" &&
         (scan.result.stale || scan.synced !== synced);
+    const namedPeople = useMemo(
+        () => namedPeopleByFile(library.peopleState?.people ?? []),
+        [library.peopleState],
+    );
     const visibleGroups = useMemo(
         () =>
             orderSimilarImageItems(
@@ -228,8 +234,9 @@ export const SimilarImagesView: React.FC<
                     group.items.every(({ file }) => reviewableIDs.has(file.id)),
                 ) ?? [],
                 keeper,
+                namedPeople,
             ),
-        [result, reviewableIDs, keeper],
+        [result, reviewableIDs, keeper, namedPeople],
     );
     const groups = useMemo(
         () =>
@@ -287,6 +294,16 @@ export const SimilarImagesView: React.FC<
             return;
         }
         const shared = plan.sharedAlbums.size > 0;
+        const risks = new Set(
+            plan.replacements.flatMap(
+                ({ retained, removed }) =>
+                    reviewDetails(
+                        [...retained, ...removed],
+                        namedPeople,
+                        selected,
+                    ).reviewReasons,
+            ),
+        );
         showMiniDialog({
             kind: "warning",
             nonReplaceable: true,
@@ -301,6 +318,18 @@ export const SimilarImagesView: React.FC<
                     ) && (
                         <Typography>
                             {t("similar_images_trash_multiple")}
+                        </Typography>
+                    )}
+                    {!!risks.size && (
+                        <Typography color="warning.main">
+                            {t("similar_images_trash_metadata")}{" "}
+                            {[...risks]
+                                .map((reason) =>
+                                    reason === "conflict"
+                                        ? t("similar_images_trash_dates")
+                                        : t(`similar_images_review_${reason}`),
+                                )
+                                .join(" · ")}
                         </Typography>
                     )}
                     {shared && (
@@ -819,6 +848,23 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
     data,
 }) => {
     const group = data.groups[index]!;
+    const labels = group.reviewReasons
+        ?.map((reason) => {
+            if (reason === "conflict" && group.dateSpanMs)
+                return t("similar_images_review_conflict", {
+                    gap: formatPhotoTimeSpan(group.dateSpanMs, i18n.language),
+                });
+            if (
+                reason === "location" &&
+                group.locatedCount !== group.items.length
+            )
+                return t("similar_images_review_location_count", {
+                    located: group.locatedCount,
+                    total: group.items.length,
+                });
+            return t(`similar_images_review_${reason}`);
+        })
+        .join(" · ");
     const retained = group.items.filter(
         ({ file }) => !data.selected.has(file.id),
     ).length;
@@ -836,30 +882,14 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                 <Typography variant="small" sx={{ color: "text.muted" }}>
                     {formattedByteSize(group.totalSize)}
                 </Typography>
-                {!!group.reviewReasons?.length && (
-                    <Typography variant="small" color="warning.main" noWrap>
-                        {group.reviewReasons
-                            .map((reason) =>
-                                reason === "conflict" && group.dateSpanMs
-                                    ? t("similar_images_review_conflict", {
-                                          gap: formatPhotoTimeSpan(
-                                              group.dateSpanMs,
-                                              i18n.language,
-                                          ),
-                                      })
-                                    : reason === "location" &&
-                                        group.locatedCount !==
-                                            group.items.length
-                                      ? t(
-                                            "similar_images_review_location_count",
-                                            {
-                                                located: group.locatedCount,
-                                                total: group.items.length,
-                                            },
-                                        )
-                                      : t(`similar_images_review_${reason}`),
-                            )
-                            .join(" · ")}
+                {labels && (
+                    <Typography
+                        variant="small"
+                        color="warning.main"
+                        noWrap
+                        title={labels}
+                    >
+                        {labels}
                     </Typography>
                 )}
             </Stack>

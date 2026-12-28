@@ -7,6 +7,8 @@ import type {
 import type { Collection } from "ente-media/collection";
 import type { EnteFile } from "ente-media/file";
 import {
+    fileCameraMake,
+    fileCameraModel,
     fileCreationPhotoDate,
     fileCreationTime,
     fileFileName,
@@ -18,6 +20,7 @@ import {
     savedAllCollections,
 } from "ente-new/photos/services/collection";
 import { scanSimilarImages } from "ente-new/photos/services/ml";
+import type { Person } from "ente-new/photos/services/ml/people";
 import type { SimilarImagesProgress } from "ente-new/photos/services/ml/similar-images";
 import { savedCollectionFiles } from "ente-new/photos/services/photos-fdb";
 import { savedTrashItemFileIDs } from "ente-new/photos/services/trash";
@@ -42,7 +45,40 @@ export interface SimilarImageGroup {
     locatedCount?: number;
 }
 
-type ReviewReason = "date" | "conflict" | "caption" | "location";
+type ReviewReason =
+    | "date"
+    | "conflict"
+    | "caption"
+    | "location"
+    | "live"
+    | "edited_name"
+    | "edited_date"
+    | "offset"
+    | "camera"
+    | "people";
+
+export const namedPeopleByFile = (
+    people: Pick<Person, "id" | "name" | "fileIDs">[],
+) => {
+    const byFile = new Map<number, string[]>();
+    for (const person of people) {
+        if (!person.name?.trim()) continue;
+        for (const id of person.fileIDs) {
+            const assignments = byFile.get(id) ?? [];
+            assignments.push(person.id);
+            byFile.set(id, assignments);
+        }
+    }
+    return byFile;
+};
+
+const motionHash = (file: EnteFile) => {
+    const { hash, videoHash } = file.metadata;
+    return hash?.split(":")[1] || videoHash;
+};
+
+const canSuggestRemoval = (item: SimilarImageItem) =>
+    !item.isFavorite && item.trashSourceCollectionID !== undefined;
 
 interface RankedItem {
     item: SimilarImageItem;
@@ -370,29 +406,101 @@ export const formatPhotoTimeSpan = (ms: number, locale: string) => {
     }).format(ms / scale);
 };
 
-const reviewDetails = (items: SimilarImageItem[]) => {
-    const keeper = items[0]!.file;
-    const date = recordedPhotoDate(keeper)?.getTime();
-    let earliest = date ?? Infinity;
-    let latest = date ?? -Infinity;
-    const caption = keeper.pubMagicMetadata?.data.caption?.trim();
+export const reviewDetails = (
+    items: SimilarImageItem[],
+    namedPeople: ReadonlyMap<number, string[]>,
+    selected?: Set<number>,
+) => {
+    const retained: EnteFile[] = [];
+    const removed: EnteFile[] = [];
+    let earliest = Infinity;
+    let latest = -Infinity;
+    for (const [index, item] of items.entries()) {
+        const date = recordedPhotoDate(item.file)?.getTime();
+        if (date !== undefined) {
+            earliest = Math.min(earliest, date);
+            latest = Math.max(latest, date);
+        }
+        const remove = selected
+            ? selected.has(item.file.id)
+            : index > 0 && canSuggestRemoval(item);
+        (remove ? removed : retained).push(item.file);
+    }
     const locations = items
         .map(({ file }) => fileLocation(file))
         .filter((location) => location !== undefined);
     const firstLocation = locations[0];
     const reasons = new Set<ReviewReason>();
-    for (const item of items.slice(1)) {
-        const other = recordedPhotoDate(item.file)?.getTime();
-        if (other !== undefined) {
-            earliest = Math.min(earliest, other);
-            latest = Math.max(latest, other);
+    const dates = new Set(
+        retained.map((file) => recordedPhotoDate(file)?.getTime()),
+    );
+    const people = new Set(
+        retained.flatMap((file) => namedPeople.get(file.id) ?? []),
+    );
+    for (const file of removed) {
+        const date = recordedPhotoDate(file)?.getTime();
+        if (date !== undefined && !dates.has(date))
+            reasons.add(
+                dates.size === 1 && dates.has(undefined) ? "date" : "conflict",
+            );
+        const data = file.pubMagicMetadata?.data;
+        const caption = data?.caption?.trim();
+        if (
+            caption &&
+            !retained.some(
+                (other) =>
+                    other.pubMagicMetadata?.data.caption?.trim() === caption,
+            )
+        )
+            reasons.add("caption");
+        if (
+            data?.editedName &&
+            !retained.some((other) => fileFileName(other) === data.editedName)
+        )
+            reasons.add("edited_name");
+        if (
+            data?.editedTime !== undefined &&
+            !retained.some(
+                (other) =>
+                    other.pubMagicMetadata?.data.editedTime === data.editedTime,
+            )
+        )
+            reasons.add("edited_date");
+        if (
+            data?.offsetTime &&
+            !retained.some(
+                (other) =>
+                    other.pubMagicMetadata?.data.offsetTime ===
+                        data.offsetTime &&
+                    recordedPhotoDate(other)?.getTime() === date,
+            )
+        )
+            reasons.add("offset");
+        const make = fileCameraMake(file);
+        const model = fileCameraModel(file);
+        if (
+            (make || model) &&
+            !retained.some(
+                (other) =>
+                    (!make || make === fileCameraMake(other)) &&
+                    (!model || model === fileCameraModel(other)),
+            )
+        )
+            reasons.add("camera");
+        if (file.metadata.fileType === FileType.livePhoto) {
+            const clip = motionHash(file);
+            if (
+                !clip ||
+                !retained.some(
+                    (other) =>
+                        other.metadata.fileType === FileType.livePhoto &&
+                        motionHash(other) === clip,
+                )
+            )
+                reasons.add("live");
         }
-        if (item.isFavorite || item.trashSourceCollectionID === undefined)
-            continue;
-        if (other !== undefined && other !== date)
-            reasons.add(date === undefined ? "date" : "conflict");
-        const otherCaption = item.file.pubMagicMetadata?.data.caption?.trim();
-        if (otherCaption && otherCaption !== caption) reasons.add("caption");
+        if (namedPeople.get(file.id)?.some((id) => !people.has(id)))
+            reasons.add("people");
     }
     // A location on the keeper alone can also distinguish a copy worth retaining.
     if (
@@ -415,6 +523,7 @@ const reviewDetails = (items: SimilarImageItem[]) => {
 export const orderSimilarImageItems = (
     groups: SimilarImageGroup[],
     keeper: SimilarImagesKeeper,
+    namedPeople: ReadonlyMap<number, string[]> = new Map(),
 ) =>
     groups.map((group) => {
         const items =
@@ -425,7 +534,7 @@ export const orderSimilarImageItems = (
                   : [...group.items].sort((a, b) =>
                         compareSimilarImageItems(a, b, keeper),
                     );
-        return { ...group, items, ...reviewDetails(items) };
+        return { ...group, items, ...reviewDetails(items, namedPeople) };
     });
 
 export const sortSimilarImageGroups = (
@@ -454,11 +563,7 @@ export const suggestedSimilarImageSelection = (
                   ? []
                   : items
                         .slice(1)
-                        .filter(
-                            (item) =>
-                                !item.isFavorite &&
-                                item.trashSourceCollectionID !== undefined,
-                        )
+                        .filter(canSuggestRemoval)
                         .map(({ file }) => file.id),
         ),
     );
