@@ -111,7 +111,7 @@ export const SimilarImagesView: React.FC<
     const [reviewOnly, setReviewOnly] = useState(false);
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState("all");
-    const [keeper, setKeeper] = useState<SimilarImagesKeeper>("favorite");
+    const [keeper, setKeeper] = useState<SimilarImagesKeeper>("best");
     const [overrides, setOverrides] = useState(new Map<number, Set<number>>());
     const [viewer, setViewer] = useState<{
         files: EnteFile[];
