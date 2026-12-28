@@ -453,20 +453,17 @@ export const FileInfo: React.FC<FileInfoProps> = ({
                             </FileInfoPeople>
                         </FileInfoSection>
                     )}
-                {showCollections &&
-                    fileCollectionIDs &&
-                    collectionNameByID &&
-                    onSelectCollection && (
-                        <Albums
-                            {...{
-                                file,
-                                fileCollectionIDs,
-                                collectionNameByID,
-                                hiddenCollectionIDs,
-                                onSelectCollection,
-                            }}
-                        />
-                    )}
+                {showCollections && fileCollectionIDs && collectionNameByID && (
+                    <Albums
+                        {...{
+                            file,
+                            fileCollectionIDs,
+                            collectionNameByID,
+                            hiddenCollectionIDs,
+                            onSelectCollection,
+                        }}
+                    />
+                )}
                 {uploaderName && (
                     <Typography
                         variant="small"
@@ -1329,11 +1326,12 @@ const RawExif: React.FC<RawExifProps> = ({ open, onClose, tags }) => {
 };
 
 type AlbumsProps = Required<
-    Pick<
-        FileInfoProps,
-        "fileCollectionIDs" | "collectionNameByID" | "onSelectCollection"
-    >
-> & { file: EnteFile; hiddenCollectionIDs?: Set<number> };
+    Pick<FileInfoProps, "fileCollectionIDs" | "collectionNameByID">
+> &
+    Pick<FileInfoProps, "onSelectCollection"> & {
+        file: EnteFile;
+        hiddenCollectionIDs?: Set<number>;
+    };
 
 const Albums: React.FC<AlbumsProps> = ({
     file,
@@ -1358,19 +1356,28 @@ const Albums: React.FC<AlbumsProps> = ({
                 .map((collectionID) => {
                     const isHiddenCollection =
                         hiddenCollectionIDs?.has(collectionID);
+                    const name = isHiddenCollection
+                        ? t("section_hidden")
+                        : collectionNameByID.get(collectionID);
+                    if (!onSelectCollection) {
+                        return (
+                            <Typography
+                                key={collectionID}
+                                variant="small"
+                                sx={{ overflowWrap: "anywhere" }}
+                            >
+                                {name}
+                            </Typography>
+                        );
+                    }
                     return (
                         <AlbumButton
                             key={collectionID}
-                            title={
-                                isHiddenCollection
-                                    ? t("section_hidden")
-                                    : collectionNameByID.get(collectionID)
-                            }
+                            title={name}
                             disabled={isHiddenCollection}
                             onClick={() => {
-                                if (!isHiddenCollection) {
+                                if (!isHiddenCollection)
                                     onSelectCollection(collectionID);
-                                }
                             }}
                         >
                             <EllipsizedTypography
@@ -1378,9 +1385,7 @@ const Albums: React.FC<AlbumsProps> = ({
                                 variantMapping={{ inherit: "span" }}
                                 sx={{ flex: 1, minWidth: 0 }}
                             >
-                                {isHiddenCollection
-                                    ? t("section_hidden")
-                                    : collectionNameByID.get(collectionID)}
+                                {name}
                             </EllipsizedTypography>
                         </AlbumButton>
                     );
