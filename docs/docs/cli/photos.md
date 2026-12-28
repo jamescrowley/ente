@@ -79,6 +79,14 @@ Run the same command again. Unchanged files are reused, new files are exported, 
 
 Edits you make to an exported original are protected: the CLI leaves the file alone, reports `conflict: at /home/alice/Pictures/Ente/Holidays/IMG_0001.jpg: locally changed media`, and counts it under `failures (conflicts)`. A file of your own that occupies a path the export needs is reported the same way and left alone. To take the library version again, move the edited file elsewhere and rerun; a missing original is downloaded again.
 
+## Preserve local modification times
+
+```sh
+ente photos export "$HOME/Pictures/Ente" --preserve-local-mtime
+```
+
+Use this option on each run if a sync service restores timestamps after the CLI sets them. Existing media keep their local modification times and new files get the filesystem's timestamps. The CLI still checks size and modification time and verifies the contents of changed files. The first run may need to read files whose timestamps have already changed, which can download cloud-only originals. Omitting the option on a later run restores the default behavior of setting modification times from Ente.
+
 ## Save space with hard links
 
 ```sh

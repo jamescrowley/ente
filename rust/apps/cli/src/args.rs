@@ -581,6 +581,12 @@ pub struct PhotosExportArgs {
     pub hardlinks: bool,
     #[arg(
         long,
+        help = "Preserve local media modification times",
+        long_help = "Leave media modification times to the destination filesystem instead of setting them from Ente. The CLI still checks size and modification time and verifies changed files. Use this option on each run for destinations that reset timestamps, such as synced folders."
+    )]
+    pub preserve_local_mtime: bool,
+    #[arg(
+        long,
         short = 'j',
         value_name = "N",
         default_value = "16",

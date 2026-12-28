@@ -148,6 +148,7 @@ impl Engine {
             exclude_hidden: false,
             adopt,
             hardlinks: self.hardlinks,
+            preserve_local_mtime: false,
             jobs: std::num::NonZeroUsize::new(1).unwrap(),
         }
     }

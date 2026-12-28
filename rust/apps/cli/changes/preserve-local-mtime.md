@@ -1,0 +1,1 @@
+- Added `--preserve-local-mtime` to `ente photos export` for synced folders that restore file timestamps.

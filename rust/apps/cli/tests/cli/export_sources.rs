@@ -193,6 +193,71 @@ fn export_preserves_failed_records_and_advances_the_page_atomically() {
 }
 
 #[test]
+fn export_preserves_local_mtime_and_checks_changed_media() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut server = mockito::Server::new();
+    let home = TestHome::new();
+    home.seed(&server.url());
+    let key = Key::generate();
+    server
+        .mock("GET", "/collections/v2")
+        .match_query(mockito::Matcher::Any)
+        .with_body(json!({"collections":[collection(1,"First",&key)]}).to_string())
+        .create();
+    let (file, bytes) = source(10, &key, b"original", "Photo.jpg");
+    page(&mut server, 1, 0, json!([file]), false).create();
+    page(&mut server, 1, 10, json!([]), false).create();
+    let downloaded = download(&mut server, 10, &bytes, 1);
+    let root = home.dir.path().join("photos");
+    let photo = root.join("First/Photo.jpg");
+    let preserve = ["--preserve-local-mtime"];
+    let original_time = UNIX_EPOCH + Duration::from_micros(1_700_000_000_123_456);
+    run(&home, &root, &preserve, true);
+    assert_ne!(
+        fs::metadata(&photo).unwrap().modified().unwrap(),
+        original_time
+    );
+
+    let local_time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let set_time = |time| {
+        fs::File::options()
+            .write(true)
+            .open(&photo)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    set_time(local_time);
+    for _ in 0..2 {
+        run(&home, &root, &preserve, true);
+        assert_eq!(
+            fs::metadata(&photo).unwrap().modified().unwrap(),
+            local_time
+        );
+        let cached: i64 = export_database(&home)
+            .query_row(
+                "SELECT json_extract(properties, '$.modified') FROM components",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cached, 1_800_000_000_000_000_000);
+    }
+    run(&home, &root, &[], true);
+    assert_eq!(
+        fs::metadata(&photo).unwrap().modified().unwrap(),
+        original_time
+    );
+    fs::write(&photo, b"modified").unwrap();
+    set_time(local_time);
+    let result = run(&home, &root, &preserve, false);
+    assert_eq!(result["failures"]["conflicts"], 1);
+    assert_eq!(fs::read(&photo).unwrap(), b"modified");
+    downloaded.assert();
+}
+
+#[test]
 fn export_reevaluates_saved_metadata_without_an_upstream_change() {
     let mut server = mockito::Server::new();
     let home = TestHome::new();

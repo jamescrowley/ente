@@ -33,10 +33,10 @@ impl Source {
         run: &Run<'_>,
         component: &Component,
         (mut properties, hashed): (Properties, bool),
-        intended_time: i64,
+        intended_time: Option<i64>,
     ) -> Result<Self> {
         if run.hardlinks
-            && (component.intended_time != Some(intended_time)
+            && (component.intended_time != intended_time
                 || component.properties.as_ref() != Some(&properties))
         {
             properties = fs::set_time(&run.path(&component.location)?, intended_time)?;
@@ -170,7 +170,7 @@ pub async fn prepare(run: &Run<'_>, session: &Session, file: &FileSnapshot) -> R
                             run,
                             component,
                             verification.clone(),
-                            file.intended_time,
+                            run.intended_time(file),
                         )?);
                     }
                     verified.push((component.role.clone(), verification.0));
@@ -226,7 +226,7 @@ pub async fn prepare(run: &Run<'_>, session: &Session, file: &FileSnapshot) -> R
                     run,
                     &component,
                     verification,
-                    file.intended_time,
+                    run.intended_time(file),
                 )?),
                 Err(error) if super::fatal(&error) => return Err(error),
                 _ => {}
@@ -307,7 +307,7 @@ pub async fn prepare(run: &Run<'_>, session: &Session, file: &FileSnapshot) -> R
                 extension: part.extension,
                 verified_properties: run
                     .hardlinks
-                    .then(|| fs::set_time(&run.path(&temporary)?, file.intended_time))
+                    .then(|| fs::set_time(&run.path(&temporary)?, run.intended_time(file)))
                     .transpose()?,
                 location: temporary,
                 size,
@@ -331,7 +331,7 @@ pub async fn prepare(run: &Run<'_>, session: &Session, file: &FileSnapshot) -> R
             extension: names::split(&file.name, false).1.into(),
             verified_properties: run
                 .hardlinks
-                .then(|| fs::set_time(&path, file.intended_time))
+                .then(|| fs::set_time(&path, run.intended_time(file)))
                 .transpose()?,
             location: temporary,
             size,

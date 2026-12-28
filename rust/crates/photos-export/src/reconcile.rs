@@ -26,12 +26,17 @@ use super::{
 pub struct Run<'a> {
     pub root: &'a Path,
     pub hardlinks: bool,
+    pub preserve_local_mtime: bool,
     pub store: &'a Mutex<Store>,
     pub cancel: &'a watch::Receiver<bool>,
     pub report: &'a (dyn Fn(Report<'_>) + Sync),
 }
 
 impl Run<'_> {
+    pub fn intended_time(&self, file: &FileSnapshot) -> Option<i64> {
+        (!self.preserve_local_mtime).then_some(file.intended_time)
+    }
+
     pub fn path(&self, location: &Location) -> Result<PathBuf> {
         let relative = {
             let store = store::lock(self.store)?;
@@ -1226,7 +1231,7 @@ impl Run<'_> {
             let changed = self.json_changed(previous.as_mut(), &location, &json)?;
             sidecars.push((location, json, changed, previous));
         }
-        let intended_time = file.intended_time;
+        let intended_time = self.intended_time(file);
         let mut wrote_media = false;
         let mut renamed = false;
         for component in &intended {
@@ -1325,9 +1330,10 @@ impl Run<'_> {
                 .find(|published| published.role == component.role)
                 .context("missing published component")?;
             let previous = published.clone();
-            if published.intended_time != Some(intended_time)
+            if published.intended_time != intended_time
                 || observed != published.properties.as_ref()
                 || renamed
+                || published.properties.is_none()
             {
                 published.properties = Some(if self.hardlinks {
                     source.context("missing original")?.verify(self, &path)?
@@ -1335,7 +1341,7 @@ impl Run<'_> {
                     fs::set_time(&path, intended_time)?
                 });
             }
-            published.intended_time = Some(intended_time);
+            published.intended_time = intended_time;
             published.signature = Some(prepared.signature.clone());
             if published != previous {
                 store::lock(self.store)?.save_component(&published)?;

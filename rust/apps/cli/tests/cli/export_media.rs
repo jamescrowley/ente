@@ -844,6 +844,52 @@ fn linked(root: &Path, first: &str, second: &str) -> bool {
 }
 
 #[test]
+fn export_preserves_hardlinked_live_photo_times() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut server = mockito::Server::new();
+    let key = Key::generate();
+    let (record, bytes) = original_fixture(&key, b"original", true, true, 10);
+    let fetched = download(&mut server, 10, &bytes, 1);
+    let mut engine = new_engine(&server, key, record);
+    engine.hardlinks = true;
+    let mut options = engine.options(false, &[]);
+    options.preserve_local_mtime = true;
+    let export = engine.prepare(options).unwrap();
+    assert!(engine.execute(export).unwrap().complete);
+    let root = engine.root();
+    let local_time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let original_time = UNIX_EPOCH + Duration::from_micros(1_700_000_000_123_456);
+    for name in ["Motion.heic", "Motion.mov"] {
+        let first = root.join("First").join(name);
+        let second = root.join("Second").join(name);
+        assert!(same_file::is_same_file(&first, &second).unwrap());
+        assert_ne!(
+            fs::metadata(&first).unwrap().modified().unwrap(),
+            original_time
+        );
+        fs::File::options()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(local_time)
+            .unwrap();
+        fs::remove_file(second).unwrap();
+    }
+    let mut options = engine.options(false, &["Second"]);
+    options.preserve_local_mtime = true;
+    let export = engine.prepare(options).unwrap();
+    assert!(engine.execute(export).unwrap().complete);
+    for name in ["Motion.heic", "Motion.mov"] {
+        let first = root.join("First").join(name);
+        let second = root.join("Second").join(name);
+        assert!(same_file::is_same_file(&first, &second).unwrap());
+        assert_eq!(fs::metadata(first).unwrap().modified().unwrap(), local_time);
+    }
+    fetched.assert();
+}
+
+#[test]
 fn engine_consolidates_copies_and_keeps_linked_history() {
     let mut server = mockito::Server::new();
     let key = Key::generate();

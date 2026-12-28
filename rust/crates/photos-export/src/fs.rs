@@ -82,8 +82,11 @@ pub fn directory(root: &Path, relative: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn set_time(path: &Path, micros: i64) -> Result<Properties> {
+pub fn set_time(path: &Path, micros: Option<i64>) -> Result<Properties> {
     let properties = Properties::read(path)?;
+    let Some(micros) = micros else {
+        return Ok(properties);
+    };
     if properties.modified == i128::from(micros) * 1000 {
         return Ok(properties);
     }

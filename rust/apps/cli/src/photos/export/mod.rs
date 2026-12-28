@@ -88,6 +88,7 @@ async fn run_locked(args: PhotosExportArgs, selected: Option<&str>, as_json: boo
             exclude_hidden: args.exclude_hidden,
             adopt: args.adopt,
             hardlinks: args.hardlinks,
+            preserve_local_mtime: args.preserve_local_mtime,
             jobs: args.jobs,
         },
     )

@@ -45,6 +45,7 @@ pub struct Options {
     pub exclude_hidden: bool,
     pub adopt: bool,
     pub hardlinks: bool,
+    pub preserve_local_mtime: bool,
     pub jobs: NonZeroUsize,
 }
 
@@ -355,6 +356,7 @@ impl Export {
             cancel,
             report,
             hardlinks: self.options.hardlinks,
+            preserve_local_mtime: self.options.preserve_local_mtime,
         };
         let result = (|| {
             refreshed?;
@@ -1031,6 +1033,7 @@ mod tests {
             exclude_hidden: false,
             adopt: false,
             hardlinks: false,
+            preserve_local_mtime: false,
             jobs: std::num::NonZeroUsize::new(1).unwrap(),
         };
         let error = Export::open(directory.path(), &session, options)
