@@ -3,8 +3,10 @@ import { SectionBackButton } from "@/components/gallery/SectionBackButton";
 import { FaceConsent } from "@/components/sidebar/preferences/MLSettings";
 import {
     findSimilarImages,
+    formatPhotoTimeSpan,
     orderSimilarImageItems,
     recordedPhotoDate,
+    sameReviewLibrary,
     similarImageSelectionSummary,
     sortSimilarImageGroups,
     suggestedSimilarImageSelection,
@@ -20,6 +22,7 @@ import {
     Box,
     Button,
     Checkbox,
+    FormControlLabel,
     LinearProgress,
     MenuItem,
     Stack,
@@ -47,7 +50,7 @@ import { useMLStatusSnapshot } from "ente-new/photos/components/utils/use-snapsh
 import { enableML } from "ente-new/photos/services/ml";
 import type { SimilarImagesProgress } from "ente-new/photos/services/ml/similar-images";
 import { usePhotosAppContext } from "ente-new/photos/types/context";
-import { t } from "i18next";
+import i18n, { t } from "i18next";
 import React, {
     useCallback,
     useEffect,
@@ -71,13 +74,16 @@ const tierLabel = (tier: SimilarImagesTier) => {
     }
 };
 
+type ReviewLibrary = Parameters<typeof sameReviewLibrary>[0];
+
 type ScanState =
     | { status: "loading"; progress?: SimilarImagesProgress }
     | { status: "failed" }
     | {
           status: "complete";
           result: SimilarImagesResult;
-          revision: object;
+          revision: ReviewLibrary;
+          synced: number | undefined;
           userID: number | undefined;
       };
 
@@ -91,6 +97,7 @@ export const SimilarImagesView: React.FC<
     const [scan, setScan] = useState<ScanState>({ status: "loading" });
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
+    const [reviewOnly, setReviewOnly] = useState(false);
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState("all");
     const [keeper, setKeeper] = useState<SimilarImagesKeeper>("favorite");
@@ -100,77 +107,9 @@ export const SimilarImagesView: React.FC<
         index: number;
     }>();
 
-    // A library pull, changed CLIP coverage or reconciled people invalidates a
-    // review. Wait for explicit refresh so a review's selections stay stable.
-    const {
-        user,
-        remotePullRevision,
-        searchIndexRevision,
-        collectionFiles,
-        peopleState,
-    } = library;
-    const phase = mlStatus?.phase;
+    const { user, collectionFiles, favoriteFileIDs } = library;
     const synced =
         mlStatus?.phase === "disabled" ? undefined : mlStatus?.nSyncedFiles;
-    const revision = useMemo(
-        () => ({
-            userID: user?.id,
-            remotePullRevision,
-            searchIndexRevision,
-            collectionFiles,
-            peopleState,
-            phase,
-            synced,
-        }),
-        [
-            user?.id,
-            remotePullRevision,
-            searchIndexRevision,
-            collectionFiles,
-            peopleState,
-            phase,
-            synced,
-        ],
-    );
-    const latestRevision = useRef(revision);
-    useEffect(() => {
-        latestRevision.current = revision;
-    }, [revision]);
-
-    useEffect(() => {
-        if (!enabled) return;
-        const controller = new AbortController();
-        const started = latestRevision.current;
-        let finished = false;
-        setScan({ status: "loading" });
-        setOverrides(new Map());
-        void findSimilarImages(
-            (progress) => {
-                if (!controller.signal.aborted && !finished)
-                    setScan({ status: "loading", progress });
-            },
-            controller.signal,
-            format,
-        )
-            .then((result) => {
-                finished = true;
-                if (controller.signal.aborted) return;
-                setScan({
-                    status: "complete",
-                    result,
-                    revision: started,
-                    userID: started.userID,
-                });
-            })
-            .catch((error: unknown) => {
-                finished = true;
-                if (controller.signal.aborted) return;
-                log.error("Failed to find similar images", error);
-                setScan({ status: "failed" });
-            });
-        return () => controller.abort();
-    }, [enabled, request, user?.id, format]);
-
     const reviewableIDs = useMemo(() => {
         const trashIDs = new Set(library.trashItems.map(({ file }) => file.id));
         return new Set(
@@ -193,6 +132,60 @@ export const SimilarImagesView: React.FC<
         library.tempDeletedFileIDs,
         library.trashItems,
     ]);
+    const revision = useMemo(
+        () => ({
+            userID: user?.id,
+            collectionFiles,
+            reviewableIDs,
+            favoriteFileIDs,
+        }),
+        [user?.id, collectionFiles, reviewableIDs, favoriteFileIDs],
+    );
+    const latestSynced = useRef(synced);
+    useEffect(() => {
+        latestSynced.current = synced;
+    }, [synced]);
+    const latestRevision = useRef(revision);
+    useEffect(() => {
+        latestRevision.current = revision;
+    }, [revision]);
+
+    useEffect(() => {
+        if (!enabled) return;
+        const controller = new AbortController();
+        const started = latestRevision.current;
+        const startSynced = latestSynced.current;
+        let finished = false;
+        setScan({ status: "loading" });
+        setOverrides(new Map());
+        void findSimilarImages(
+            (progress) => {
+                if (!controller.signal.aborted && !finished)
+                    setScan({ status: "loading", progress });
+            },
+            controller.signal,
+            format,
+        )
+            .then((result) => {
+                finished = true;
+                if (controller.signal.aborted) return;
+                setScan({
+                    status: "complete",
+                    result,
+                    revision: started,
+                    synced: startSynced,
+                    userID: started.userID,
+                });
+            })
+            .catch((error: unknown) => {
+                finished = true;
+                if (controller.signal.aborted) return;
+                log.error("Failed to find similar images", error);
+                setScan({ status: "failed" });
+            });
+        return () => controller.abort();
+    }, [enabled, request, user?.id, format]);
+
     const viewerAllowed =
         enabled && viewer?.files.every(({ id }) => reviewableIDs.has(id));
     useEffect(() => () => setIsFileViewerOpen?.(false), [setIsFileViewerOpen]);
@@ -207,26 +200,37 @@ export const SimilarImagesView: React.FC<
         scan.status === "complete" && scan.userID === user?.id
             ? scan.result
             : undefined;
-    const stale =
+    const libraryChanged = useMemo(
+        () =>
+            scan.status === "complete" &&
+            !sameReviewLibrary(scan.revision, revision),
+        [scan, revision],
+    );
+    const stale = libraryChanged;
+    const indexChanged =
         scan.status === "complete" &&
-        (scan.result.stale || scan.revision !== revision);
+        (scan.result.stale || scan.synced !== synced);
     const visibleGroups = useMemo(
         () =>
-            result?.groups.filter((group) =>
-                group.items.every(({ file }) => reviewableIDs.has(file.id)),
-            ) ?? [],
-        [result, reviewableIDs],
+            orderSimilarImageItems(
+                result?.groups.filter((group) =>
+                    group.items.every(({ file }) => reviewableIDs.has(file.id)),
+                ) ?? [],
+                keeper,
+            ),
+        [result, reviewableIDs, keeper],
     );
     const groups = useMemo(
         () =>
             sortSimilarImageGroups(
-                orderSimilarImageItems(
-                    visibleGroups.filter((group) => group.tier === tier),
-                    keeper,
+                visibleGroups.filter(
+                    (group) =>
+                        group.tier === tier &&
+                        (!reviewOnly || group.reviewReasons.length),
                 ),
                 sort,
             ),
-        [visibleGroups, tier, keeper, sort],
+        [visibleGroups, tier, sort, reviewOnly],
     );
     const selected = useMemo(
         () => suggestedSimilarImageSelection(groups, overrides),
@@ -385,10 +389,20 @@ export const SimilarImagesView: React.FC<
                             </Typography>
                         )}
                     </Stack>
-                    {stale && (
+                    {stale ? (
                         <Alert severity="info">
                             {t("similar_images_stale")}
                         </Alert>
+                    ) : (
+                        !stale &&
+                        indexChanged && (
+                            <Typography
+                                variant="small"
+                                sx={{ color: "text.muted" }}
+                            >
+                                {t("similar_images_index_updated")}
+                            </Typography>
+                        )
                     )}
                     <Stack
                         direction={{ xs: "column", sm: "row" }}
@@ -410,7 +424,7 @@ export const SimilarImagesView: React.FC<
                                 <Tab
                                     key={value}
                                     value={value}
-                                    label={`${tierLabel(value)} (${visibleGroups.filter((group) => group.tier === value).length})`}
+                                    label={`${tierLabel(value)} (${visibleGroups.filter((group) => group.tier === value && (!reviewOnly || group.reviewReasons.length)).length})`}
                                 />
                             ))}
                         </Tabs>
@@ -461,10 +475,22 @@ export const SimilarImagesView: React.FC<
                                 <MenuItem value="size">
                                     {t("similar_images_keep_size")}
                                 </MenuItem>
-                                <MenuItem value="metadata">
-                                    {t("similar_images_keep_metadata")}
+                                <MenuItem value="best">
+                                    {t("similar_images_keep_best")}
                                 </MenuItem>
                             </TextField>
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={reviewOnly}
+                                        onChange={(_, checked) =>
+                                            setReviewOnly(checked)
+                                        }
+                                    />
+                                }
+                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
+                            />
                             <TextField
                                 select
                                 size="small"
@@ -668,6 +694,22 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                 <Typography variant="small" sx={{ color: "text.muted" }}>
                     {formattedByteSize(group.totalSize)}
                 </Typography>
+                {!!group.reviewReasons?.length && (
+                    <Typography variant="small" color="warning.main" noWrap>
+                        {group.reviewReasons
+                            .map((reason) =>
+                                reason === "conflict" && group.dateSpanMs
+                                    ? t("similar_images_review_conflict", {
+                                          gap: formatPhotoTimeSpan(
+                                              group.dateSpanMs,
+                                              i18n.language,
+                                          ),
+                                      })
+                                    : t(`similar_images_review_${reason}`),
+                            )
+                            .join(" · ")}
+                    </Typography>
+                )}
             </Stack>
             <Box
                 sx={{

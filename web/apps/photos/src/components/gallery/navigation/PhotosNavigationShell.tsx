@@ -253,7 +253,9 @@ export const PhotosNavigationShell: React.FC<
                                 pointerEvents: "auto",
                             }}
                         />
-                        <UploadButton onClick={onUpload} />
+                        {sectionID !== "similar-images" && (
+                            <UploadButton onClick={onUpload} />
+                        )}
                     </Box>
                 </Stack>
             </Stack>

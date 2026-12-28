@@ -7,8 +7,6 @@ import type {
 import type { Collection } from "ente-media/collection";
 import type { EnteFile } from "ente-media/file";
 import {
-    fileCameraMake,
-    fileCameraModel,
     fileCreationPhotoDate,
     fileCreationTime,
     fileFileName,
@@ -39,11 +37,23 @@ export interface SimilarImageGroup {
     items: SimilarImageItem[];
     totalSize: number;
     newest: number;
+    reviewReasons?: ReviewReason[];
+    dateSpanMs?: number;
+}
+
+type ReviewReason = "date" | "conflict" | "caption" | "location";
+
+interface RankedItem {
+    item: SimilarImageItem;
+    pixels: number;
+    jpeg: boolean;
+    date: number;
+    evidence: number;
 }
 
 export type SimilarImagesSort = "size" | "newest" | "count";
 
-export type SimilarImagesKeeper = "favorite" | "size" | "metadata";
+export type SimilarImagesKeeper = "favorite" | "size" | "best";
 
 export interface SimilarImagesResult {
     formats: string[];
@@ -52,6 +62,53 @@ export interface SimilarImagesResult {
     checked: number;
     stale: boolean;
 }
+
+interface ReviewLibrary {
+    userID: number | undefined;
+    collectionFiles: EnteFile[];
+    reviewableIDs: Set<number>;
+    favoriteFileIDs: Set<number>;
+}
+
+// Background pulls can rebuild the gallery with identical file records.
+// Only changes to eligible files, memberships or favorites invalidate choices.
+export const sameReviewLibrary = (
+    before: ReviewLibrary,
+    after: ReviewLibrary,
+) => {
+    if (before === after) return true;
+    if (
+        before.userID !== after.userID ||
+        before.reviewableIDs.size !== after.reviewableIDs.size
+    )
+        return false;
+    for (const id of before.reviewableIDs) {
+        if (
+            !after.reviewableIDs.has(id) ||
+            before.favoriteFileIDs.has(id) !== after.favoriteFileIDs.has(id)
+        )
+            return false;
+    }
+    if (before.collectionFiles === after.collectionFiles) return true;
+    const memberships = new Map<string, number>();
+    for (const file of before.collectionFiles) {
+        if (before.reviewableIDs.has(file.id))
+            memberships.set(
+                `${file.id}:${file.collectionID}`,
+                file.updationTime,
+            );
+    }
+    for (const file of after.collectionFiles) {
+        if (!after.reviewableIDs.has(file.id)) continue;
+        const key = `${file.id}:${file.collectionID}`;
+        if (
+            memberships.get(key) !== file.updationTime ||
+            !memberships.delete(key)
+        )
+            return false;
+    }
+    return memberships.size === 0;
+};
 
 /** Collect memberships before filtering out any files that occur in hidden albums. */
 export const similarImagesSnapshot = (
@@ -189,11 +246,44 @@ export const recordedPhotoDate = (file: EnteFile) => {
     return Number.isFinite(date.getTime()) ? date : undefined;
 };
 
-const metadataRank = (file: EnteFile) => {
-    if (recordedPhotoDate(file)) return 2;
-    return fileCameraMake(file) || fileCameraModel(file) || fileLocation(file)
-        ? 1
-        : 0;
+// Match the timestamped export format against the stored instant, allowing
+// for timezone offsets without assuming the viewer's current timezone.
+const filenameDate = (file: EnteFile) => {
+    const match =
+        /^(\d{4})_(\d{2})_(\d{2})__(\d{2})_(\d{2})_(\d{2})_\d+\.jpe?g$/i.exec(
+            file.metadata.title,
+        );
+    if (!match) return undefined;
+    const [, year, month, day, hour, minute, second] = match;
+    const date = Date.parse(
+        `${year}-${month}-${day}T${hour}:${minute}:${second}Z`,
+    );
+    const offset = Math.abs(
+        date - Math.floor(file.metadata.creationTime / 1e6) * 1000,
+    );
+    if (offset <= 14 * 3600000 && offset % 900000 === 0) return date;
+    return undefined;
+};
+
+const rankItem = (item: SimilarImageItem): RankedItem => {
+    const { file } = item;
+    const data = file.pubMagicMetadata?.data;
+    const saved = recordedPhotoDate(file)?.getTime();
+    const named = saved === undefined ? filenameDate(file) : undefined;
+    return {
+        item,
+        pixels: data?.w && data.h ? data.w * data.h : 0,
+        jpeg: imageFormat(file) === "jpg",
+        date: saved ?? named ?? fileCreationTime(file) / 1000,
+        evidence:
+            saved !== undefined
+                ? data?.editedTime !== undefined
+                    ? 3
+                    : 2
+                : named !== undefined
+                  ? 1
+                  : 0,
+    };
 };
 
 export const compareSimilarImageItems = (
@@ -201,24 +291,112 @@ export const compareSimilarImageItems = (
     b: SimilarImageItem,
     keeper: SimilarImagesKeeper = "favorite",
 ) =>
-    (keeper === "metadata" ? metadataRank(b.file) - metadataRank(a.file) : 0) ||
     (keeper === "size" ? 0 : Number(b.isFavorite) - Number(a.isFavorite)) ||
     (b.size ?? 0) - (a.size ?? 0) ||
     fileFileName(a.file).localeCompare(fileFileName(b.file)) ||
     a.file.id - b.file.id;
 
+const bestCopies = (items: SimilarImageItem[]) => {
+    const ranked = items.map(rankItem);
+    // Use a common reference for each resolution so the 10% tie rule
+    // produces a consistent order even with three or more copies.
+    const largestJPEG = new Map<number, number>();
+    for (const { pixels, jpeg, item } of ranked) {
+        if (jpeg && pixels && item.size)
+            largestJPEG.set(
+                pixels,
+                Math.max(largestJPEG.get(pixels) ?? 0, item.size),
+            );
+    }
+    const smallerJPEG = ({ pixels, jpeg, item }: RankedItem) =>
+        Number(
+            jpeg &&
+                item.size &&
+                (largestJPEG.get(pixels) ?? 0) >= item.size * 1.1,
+        );
+    return ranked
+        .sort(
+            (a, b) =>
+                Number(b.item.isFavorite) - Number(a.item.isFavorite) ||
+                b.pixels - a.pixels ||
+                smallerJPEG(a) - smallerJPEG(b) ||
+                b.evidence - a.evidence ||
+                a.date - b.date ||
+                compareSimilarImageItems(a.item, b.item),
+        )
+        .map(({ item }) => item);
+};
+
+export const formatPhotoTimeSpan = (ms: number, locale: string) => {
+    const day = 86400000;
+    const year = 365.2425 * day;
+    const units = [
+        ["year", year],
+        ["month", year / 12],
+        ["day", day],
+        ["hour", 3600000],
+        ["minute", 60000],
+        ["second", 1000],
+        ["millisecond", 1],
+    ] as const;
+    const [unit, scale] = units.find(([, size]) => ms >= size)!;
+    return new Intl.NumberFormat(locale, {
+        style: "unit",
+        unit,
+        unitDisplay: "short",
+        maximumFractionDigits: unit === "second" ? 3 : 0,
+    }).format(ms / scale);
+};
+
+const reviewDetails = (items: SimilarImageItem[]) => {
+    const keeper = items[0]!.file;
+    const date = recordedPhotoDate(keeper)?.getTime();
+    let earliest = date ?? Infinity;
+    let latest = date ?? -Infinity;
+    const caption = keeper.pubMagicMetadata?.data.caption?.trim();
+    const location = fileLocation(keeper);
+    const reasons = new Set<ReviewReason>();
+    for (const item of items.slice(1)) {
+        const other = recordedPhotoDate(item.file)?.getTime();
+        if (other !== undefined) {
+            earliest = Math.min(earliest, other);
+            latest = Math.max(latest, other);
+        }
+        if (item.isFavorite || item.trashSourceCollectionID === undefined)
+            continue;
+        if (other !== undefined && other !== date)
+            reasons.add(date === undefined ? "date" : "conflict");
+        const otherCaption = item.file.pubMagicMetadata?.data.caption?.trim();
+        if (otherCaption && otherCaption !== caption) reasons.add("caption");
+        const otherLocation = fileLocation(item.file);
+        if (
+            otherLocation &&
+            (location?.latitude !== otherLocation.latitude ||
+                location.longitude !== otherLocation.longitude)
+        )
+            reasons.add("location");
+    }
+    return {
+        reviewReasons: [...reasons],
+        dateSpanMs: latest > earliest ? latest - earliest : undefined,
+    };
+};
+
 export const orderSimilarImageItems = (
     groups: SimilarImageGroup[],
     keeper: SimilarImagesKeeper,
 ) =>
-    keeper === "favorite"
-        ? groups
-        : groups.map((group) => ({
-              ...group,
-              items: [...group.items].sort((a, b) =>
-                  compareSimilarImageItems(a, b, keeper),
-              ),
-          }));
+    groups.map((group) => {
+        const items =
+            keeper === "best"
+                ? bestCopies(group.items)
+                : keeper === "favorite"
+                  ? group.items
+                  : [...group.items].sort((a, b) =>
+                        compareSimilarImageItems(a, b, keeper),
+                    );
+        return { ...group, items, ...reviewDetails(items) };
+    });
 
 export const sortSimilarImageGroups = (
     groups: SimilarImageGroup[],
@@ -239,17 +417,19 @@ export const suggestedSimilarImageSelection = (
     overrides: ReadonlyMap<number, Set<number>> = new Map(),
 ) =>
     new Set(
-        groups.flatMap(({ id, items }) =>
+        groups.flatMap(({ id, items, reviewReasons }) =>
             overrides.has(id)
                 ? [...overrides.get(id)!]
-                : items
-                      .slice(1)
-                      .filter(
-                          (item) =>
-                              !item.isFavorite &&
-                              item.trashSourceCollectionID !== undefined,
-                      )
-                      .map(({ file }) => file.id),
+                : reviewReasons?.length
+                  ? []
+                  : items
+                        .slice(1)
+                        .filter(
+                            (item) =>
+                                !item.isFavorite &&
+                                item.trashSourceCollectionID !== undefined,
+                        )
+                        .map(({ file }) => file.id),
         ),
     );
 

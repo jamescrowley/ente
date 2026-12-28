@@ -5,8 +5,10 @@ import { FileType } from "ente-media/file-type";
 import { expect, test, vi } from "vitest";
 import {
     findSimilarImages,
+    formatPhotoTimeSpan,
     orderSimilarImageItems,
     recordedPhotoDate,
+    sameReviewLibrary,
     similarImageSelectionSummary,
     similarImagesSnapshot,
     sortSimilarImageGroups,
@@ -49,6 +51,10 @@ const album = (
         owner: { id: owner },
         type,
         name: `Album ${id}`,
+        key: "test-key",
+        updationTime: 1,
+        publicURLs: [],
+        sharees: [],
         ...(hidden
             ? { magicMetadata: { data: { visibility: ItemVisibility.hidden } } }
             : {}),
@@ -208,44 +214,120 @@ test("format matching partitions original extensions and JPEG includes JPG", asy
     expect((await run("all")).eligible).toBe(4);
 });
 
-test("prefer a recorded date over a larger fallback timestamp, keeping favorites and manual choices", () => {
-    const larger = file(1, 1, 500);
-    const dated = file(2, 1, 100);
-    dated.pubMagicMetadata = {
-        data: { dateTime: "2012-12-27T09:16:09" },
-    } as EnteFile["pubMagicMetadata"];
-    const camera = file(3, 1, 200);
-    camera.pubMagicMetadata = {
-        data: { cameraModel: "Camera" },
-    } as EnteFile["pubMagicMetadata"];
+const rank = (files: EnteFile[]) => {
     const items = [
-        ...similarImagesSnapshot(
-            1,
-            collections,
-            [larger, dated, camera, file(4, 3)],
-            new Set(),
-        ).values(),
+        ...similarImagesSnapshot(1, collections, files, new Set()).values(),
     ];
     const group = {
         id: 1,
         items,
         tier: "close",
         furthestDistance: 0,
-        totalSize: 900,
-        newest: 4000,
+        totalSize: 0,
+        newest: 0,
     } satisfies SimilarImageGroup;
+    return orderSimilarImageItems([group], "best")[0]!;
+};
+
+test("larger GoPro JPEG ranks first, but a saved date on the smaller copy requires review", () => {
+    const larger = file(1, 1, 11355398);
+    const dated = file(2, 1, 6049541);
+    for (const entry of [larger, dated]) {
+        entry.metadata.title = "GOPR0665.JPG";
+        entry.pubMagicMetadata = {
+            data: { w: 5568, h: 4176 },
+        } as EnteFile["pubMagicMetadata"];
+    }
+    dated.pubMagicMetadata!.data.dateTime = "2022-03-01T13:37:27.000";
     expect(recordedPhotoDate(larger)).toBeUndefined();
-    expect(recordedPhotoDate(dated)?.getFullYear()).toBe(2012);
-    const ordered = orderSimilarImageItems([group], "metadata");
-    expect(ordered[0]!.items.map(({ file }) => file.id)).toEqual([2, 3, 4, 1]);
-    expect(suggestedSimilarImageSelection(ordered)).toEqual(new Set([1, 3]));
+    const group = rank([dated, larger]);
+    expect(group.items[0]!.file.id).toBe(1);
+    expect(group.reviewReasons).toEqual(["date"]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
     expect(
-        suggestedSimilarImageSelection(
-            ordered,
-            new Map([[group.id, new Set([2])]]),
-        ),
+        suggestedSimilarImageSelection([group], new Map([[1, new Set([2])]])),
     ).toEqual(new Set([2]));
-    expect(orderSimilarImageItems([group], "size")[0]!.items[0]!.file.id).toBe(
-        1,
-    );
+});
+
+test("a corroborated Facebook filename wins a near tie in JPEG sizes", () => {
+    const named = file(1, 1, 543863);
+    named.metadata.title = "2012_12_27__09_44_54_10100376866593489.jpg";
+    named.metadata.creationTime = Date.parse("2012-12-26T22:44:54Z") * 1000;
+    const random = file(2, 1, 543909);
+    random.metadata.title = "QVZqVWJOSzdmWG55NTA4S096NzVBQzhB.jpeg";
+    random.metadata.creationTime = Date.parse("2025-01-07T01:28:51Z") * 1000;
+    for (const entry of [named, random])
+        entry.pubMagicMetadata = {
+            data: { w: 1200, h: 1600 },
+        } as EnteFile["pubMagicMetadata"];
+    const group = rank([random, named]);
+    expect(group.items[0]!.file.id).toBe(1);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set([2]));
+});
+
+test("favorites take priority, then resolution, with conflicting metadata flagged", () => {
+    const small = file(1, 1, 500);
+    const large = file(2, 1, 100);
+    small.pubMagicMetadata = {
+        data: {
+            w: 100,
+            h: 100,
+            caption: "Trip",
+            lat: 1,
+            long: 2,
+            dateTime: "2012-01-01T10:00:00",
+        },
+    } as EnteFile["pubMagicMetadata"];
+    large.pubMagicMetadata = {
+        data: { w: 200, h: 200, dateTime: "2013-01-01T10:00:00" },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([small, large]);
+    expect(group.items[0]!.file.id).toBe(2);
+    expect(group.reviewReasons).toEqual(["conflict", "caption", "location"]);
+    expect(rank([small, large, file(3, 3)]).items[0]!.file.id).toBe(3);
+});
+
+test("unchanged background pulls preserve review, but changes to membership, file versions or favorites invalidate it", () => {
+    const before = {
+        userID: 1,
+        collectionFiles: [{ ...file(1, 1), updationTime: 1 }],
+        reviewableIDs: new Set([1]),
+        favoriteFileIDs: new Set<number>(),
+    };
+    const pulled = {
+        ...before,
+        collectionFiles: before.collectionFiles.map((entry) => ({ ...entry })),
+    };
+    expect(sameReviewLibrary(before, pulled)).toBe(true);
+    expect(
+        sameReviewLibrary(before, { ...pulled, favoriteFileIDs: new Set([1]) }),
+    ).toBe(false);
+    expect(
+        sameReviewLibrary(before, {
+            ...pulled,
+            collectionFiles: [...pulled.collectionFiles, file(1, 2)],
+        }),
+    ).toBe(false);
+    pulled.collectionFiles[0]!.updationTime++;
+    expect(sameReviewLibrary(before, pulled)).toBe(false);
+});
+
+test("show the maximum saved time gap across a burst, even when the keeper is in the middle", () => {
+    const burst = [204, 162, 479].map((ms, index) => {
+        const entry = file(index + 1, 1);
+        entry.pubMagicMetadata = {
+            data: { dateTime: `2019-02-08T15:39:40.${ms}` },
+        } as EnteFile["pubMagicMetadata"];
+        return entry;
+    });
+    const pair = rank(burst.slice(0, 2));
+    expect(pair.reviewReasons).toEqual(["conflict"]);
+    expect(pair.dateSpanMs).toBe(42);
+    expect(suggestedSimilarImageSelection([pair])).toEqual(new Set());
+    const group = rank([...burst, file(1, 3)]);
+    expect(group.items[0]!.file.id).toBe(1);
+    expect(group.dateSpanMs).toBe(317);
+    expect(formatPhotoTimeSpan(42, "en-US")).toBe("42 ms");
+    expect(formatPhotoTimeSpan(1000, "en-US")).toBe("1 sec");
+    expect(formatPhotoTimeSpan(1096 * 86400000, "en-US")).toBe("3 yrs");
 });
