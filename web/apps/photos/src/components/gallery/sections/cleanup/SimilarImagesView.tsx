@@ -561,6 +561,9 @@ export const SimilarImagesView: React.FC<
                     open
                     onClose={closeViewer}
                     files={viewer.files}
+                    fileCollectionIDs={library.fileNormalCollectionIDs}
+                    collectionNameByID={library.collectionNameByID}
+                    hiddenCollectionIDs={library.hiddenCollectionIDs}
                     initialIndex={viewer.index}
                     onVisualFeedback={() => {
                         /* Review-only. */
