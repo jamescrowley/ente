@@ -122,6 +122,7 @@ export type FileViewerProps = ModalVisibilityProps & {
     files: EnteFile[];
     initialIndex: number;
     initialSidebar?: FileViewerInitialSidebar;
+    pinnedInfo?: boolean;
     highlightCommentID?: string;
     disableDownload?: boolean;
     showFullscreenButton?: boolean;
@@ -170,6 +171,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
     files,
     initialIndex,
     initialSidebar,
+    pinnedInfo = false,
     highlightCommentID,
     disableDownload,
     showFullscreenButton,
@@ -239,7 +241,8 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         );
     }, []);
 
-    const [openFileInfo, setOpenFileInfo] = useState(false);
+    const [showFileInfo, setOpenFileInfo] = useState(false);
+    const openFileInfo = pinnedInfo || showFileInfo;
     const [fileInfoNavigationLocked, setFileInfoNavigationLocked] =
         useState(false);
     const [openComments, setOpenComments] = useState(false);
@@ -1244,7 +1247,10 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                 (event.key == "ArrowLeft" || event.key == "ArrowRight");
 
             if (
-                (openFileInfo && !shouldAllowFileInfoArrowNavigation) ||
+                (openFileInfo &&
+                    (pinnedInfo
+                        ? fileInfoNavigationLocked
+                        : !shouldAllowFileInfoArrowNavigation)) ||
                 openComments ||
                 openLikes ||
                 openLikeAlbumSelector ||
@@ -1278,6 +1284,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         },
         [
             openFileInfo,
+            pinnedInfo,
             fileInfoNavigationLocked,
             openComments,
             openLikes,
@@ -1678,6 +1685,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
 
             const pswp = new FileViewerPhotoSwipe({
                 initialIndex,
+                pinnedInfo,
                 haveUser,
                 showSocialButtons,
                 enableComment,
@@ -1714,6 +1722,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         onClose,
         user,
         initialIndex,
+        pinnedInfo,
         disableDownload,
         showFullscreenButton,
         disableEscapeClose,
@@ -1788,10 +1797,13 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         <>
             <FileInfo
                 open={openFileInfo}
+                pinned={pinnedInfo}
                 onClose={handleFileInfoClose}
                 file={activeAnnotatedFile.file}
                 exif={activeFileExif}
-                allowEdits={activeAnnotatedFile.annotation.isOwnFile}
+                allowEdits={
+                    !pinnedInfo && activeAnnotatedFile.annotation.isOwnFile
+                }
                 allowMap={haveUser}
                 showCollections={haveUser || !!fileCollectionIDs}
                 fileCollectionIDs={fileCollectionIDs ?? fileNormalCollectionIDs}
