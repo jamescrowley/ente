@@ -647,7 +647,7 @@ test("named person assignments are compared by identity and manual choices can c
     ).toEqual([]);
 });
 
-test("same-time consecutive RAW frames with distinct hashes need review regardless of order", () => {
+test("same-time RAW frames up to two numbers apart with distinct hashes need review regardless of order", () => {
     const frames = [2221, 2223, 2222].map((number, index) => {
         const entry = file(index + 1, 1);
         entry.metadata.title = `DSC0${number}.ARW`;
@@ -663,6 +663,16 @@ test("same-time consecutive RAW frames with distinct hashes need review regardle
         size: 200,
         groupCount: 1,
     });
+    for (const pair of [
+        frames.slice(0, 2),
+        frames.slice(1),
+        [frames[0]!, frames[2]!],
+    ]) {
+        const match = rank(pair);
+        expect(match.reviewReasons).toEqual(["bracket"]);
+        expect(suggestedSimilarImageSelection([match])).toEqual(new Set());
+    }
+    frames[1]!.metadata.title = "DSC02224.ARW";
     expect(rank(frames.slice(0, 2)).reviewReasons).toEqual([]);
     const [first, , next] = frames;
     next!.metadata.hash = first!.metadata.hash;
