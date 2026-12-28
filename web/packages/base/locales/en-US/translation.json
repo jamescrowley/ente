@@ -877,7 +877,7 @@
     "similar_images_review_status": "Review status",
     "similar_images_filter_all": "All",
     "similar_images_filter_review": "Needs review",
-    "similar_images_filter_unflagged": "No review flags",
+    "similar_images_filter_unflagged": "No warnings",
     "similar_images_review_date": "Missing photo date",
     "similar_images_review_conflict": "Dates differ by up to {{gap}}",
     "similar_images_review_bracket": "Possible bracket or burst",

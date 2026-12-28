@@ -45,18 +45,39 @@ export interface SimilarImageGroup {
     locatedCount?: number;
 }
 
-type ReviewReason =
-    | "date"
-    | "conflict"
-    | "caption"
-    | "location"
-    | "live"
-    | "edited_name"
-    | "edited_date"
-    | "offset"
-    | "camera"
-    | "people"
-    | "bracket";
+export const reviewReasons = [
+    "bracket",
+    "conflict",
+    "date",
+    "location",
+    "caption",
+    "live",
+    "edited_name",
+    "edited_date",
+    "offset",
+    "camera",
+    "people",
+] as const;
+type ReviewReason = (typeof reviewReasons)[number];
+
+export const reviewFilters = [
+    "all",
+    "review",
+    "unflagged",
+    ...reviewReasons,
+] as const;
+export type ReviewFilter = (typeof reviewFilters)[number];
+
+export const matchesReviewFilter = (
+    group: SimilarImageGroup,
+    filter: ReviewFilter,
+) => {
+    const reasons = group.reviewReasons ?? [];
+    if (filter === "all") return true;
+    if (filter === "review") return reasons.length > 0;
+    if (filter === "unflagged") return reasons.length === 0;
+    return reasons.includes(filter);
+};
 
 export const namedPeopleByFile = (
     people: Pick<Person, "id" | "name" | "fileIDs">[],

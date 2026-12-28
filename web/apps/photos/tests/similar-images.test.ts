@@ -10,6 +10,7 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
@@ -672,4 +673,20 @@ test("same-time consecutive RAW frames with distinct hashes need review regardle
     next!.metadata.creationTime = first!.metadata.creationTime;
     next!.metadata.title = "DSC02222.jpg";
     expect(rank([first!, next!]).reviewReasons).toEqual([]);
+});
+
+test("review filters include every matching warning and separate unflagged groups", () => {
+    const clean = rank([file(1, 1), file(2, 1)]);
+    const flagged: SimilarImageGroup = {
+        ...clean,
+        reviewReasons: ["bracket", "conflict"],
+    };
+    expect(matchesReviewFilter(clean, "unflagged")).toBe(true);
+    expect(matchesReviewFilter(clean, "review")).toBe(false);
+    expect(matchesReviewFilter(flagged, "unflagged")).toBe(false);
+    expect(matchesReviewFilter(flagged, "review")).toBe(true);
+    expect(matchesReviewFilter(flagged, "bracket")).toBe(true);
+    expect(matchesReviewFilter(flagged, "conflict")).toBe(true);
+    expect(matchesReviewFilter(flagged, "location")).toBe(false);
+    expect(matchesReviewFilter(flagged, "all")).toBe(true);
 });

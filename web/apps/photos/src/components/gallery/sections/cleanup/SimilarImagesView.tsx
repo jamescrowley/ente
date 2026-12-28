@@ -9,15 +9,18 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
     reviewDetails,
+    reviewFilters,
     sameReviewLibrary,
     similarImageSelectionSummary,
     sortSimilarImageGroups,
     suggestedSimilarImageSelection,
     toggleSimilarImageSelection,
+    type ReviewFilter,
     type SimilarImageGroup,
     type SimilarImageItem,
     type SimilarImagesKeeper,
@@ -69,11 +72,13 @@ import Autosizer from "react-virtualized-auto-sizer";
 import { VariableSizeList, type ListChildComponentProps } from "react-window";
 import type { GallerySectionProps } from "../types";
 
-const reviewFilters = ["all", "review", "unflagged"] as const;
-type ReviewFilter = (typeof reviewFilters)[number];
+const reviewFilterLabel = (filter: ReviewFilter) => {
+    if (filter === "all" || filter === "review" || filter === "unflagged")
+        return t(`similar_images_filter_${filter}`);
+    if (filter === "conflict") return t("similar_images_trash_dates");
+    return t(`similar_images_review_${filter}`);
+};
 
-const matchesReviewFilter = (group: SimilarImageGroup, filter: ReviewFilter) =>
-    filter === "all" || (filter === "review") === !!group.reviewReasons?.length;
 const tiers = ["close", "similar", "related"] as const;
 const tierLabel = (tier: SimilarImagesTier) => {
     switch (tier) {
@@ -255,12 +260,23 @@ export const SimilarImagesView: React.FC<
             ),
         [visibleGroups, tier, sort, reviewFilter],
     );
+    const counts = useMemo(() => {
+        const byTier = new Map<SimilarImagesTier, Map<ReviewFilter, number>>();
+        for (const level of tiers) byTier.set(level, new Map());
+        for (const group of visibleGroups) {
+            const counts = byTier.get(group.tier)!;
+            const reasons = group.reviewReasons;
+            const filters: ReviewFilter[] = reasons.length
+                ? ["all", "review", ...reasons]
+                : ["all", "unflagged"];
+            for (const filter of filters)
+                counts.set(filter, (counts.get(filter) ?? 0) + 1);
+        }
+        return byTier;
+    }, [visibleGroups]);
     const groupCount = (level: SimilarImagesTier, filter: ReviewFilter) =>
         t("similar_images_groups", {
-            count: visibleGroups.filter(
-                (group) =>
-                    group.tier === level && matchesReviewFilter(group, filter),
-            ).length,
+            count: counts.get(level)?.get(filter) ?? 0,
         });
     const selected = useMemo(
         () => suggestedSimilarImageSelection(groups, overrides),
@@ -685,7 +701,7 @@ export const SimilarImagesView: React.FC<
                             >
                                 {reviewFilters.map((value) => (
                                     <MenuItem key={value} value={value}>
-                                        {t(`similar_images_filter_${value}`)} (
+                                        {reviewFilterLabel(value)} (
                                         {groupCount(tier, value)})
                                     </MenuItem>
                                 ))}
