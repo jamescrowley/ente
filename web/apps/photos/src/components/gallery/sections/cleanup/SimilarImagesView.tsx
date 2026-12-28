@@ -2,6 +2,11 @@ import { usePhotosNavigation } from "@/components/gallery/navigation/PhotosNavig
 import { SectionBackButton } from "@/components/gallery/SectionBackButton";
 import { FaceConsent } from "@/components/sidebar/preferences/MLSettings";
 import {
+    executeSimilarImageRemoval,
+    planSimilarImageRemoval,
+    type SimilarImageRemovalResult,
+} from "@/services/similar-image-removal";
+import {
     findSimilarImages,
     formatPhotoTimeSpan,
     orderSimilarImageItems,
@@ -88,8 +93,11 @@ type ScanState =
       };
 
 export const SimilarImagesView: React.FC<
-    Pick<GallerySectionProps, "library">
-> = ({ library }) => {
+    Pick<GallerySectionProps, "library" | "operations">
+> = ({ library, operations }) => {
+    const { showMiniDialog } = useBaseContext();
+    const [removal, setRemoval] = useState<SimilarImageRemovalResult>();
+    const [removing, setRemoving] = useState(false);
     const { dismissCleanupView } = usePhotosNavigation();
     const { setIsFileViewerOpen } = usePhotosAppContext();
     const mlStatus = useMLStatusSnapshot();
@@ -206,7 +214,8 @@ export const SimilarImagesView: React.FC<
             !sameReviewLibrary(scan.revision, revision),
         [scan, revision],
     );
-    const stale = libraryChanged;
+    const stale =
+        libraryChanged || (removal !== undefined && removal !== "success");
     const indexChanged =
         scan.status === "complete" &&
         (scan.result.stale || scan.synced !== synced);
@@ -237,7 +246,96 @@ export const SimilarImagesView: React.FC<
         [groups, overrides],
     );
     const summary = similarImageSelectionSummary(groups, selected);
-    const refresh = () => setRequest((value) => value + 1);
+    const syncLibrary = () =>
+        operations.onRemotePull({
+            strict: true,
+            silent: true,
+            source: "similar-images",
+        });
+    const refresh = async () => {
+        if (removing) return;
+        if (removal && removal !== "success") {
+            setRemoving(true);
+            try {
+                await syncLibrary();
+            } catch (error) {
+                log.error("Failed to refresh similar images", error);
+                setRemoval("sync");
+                return;
+            } finally {
+                setRemoving(false);
+            }
+        }
+        setRemoval(undefined);
+        setRequest((value) => value + 1);
+    };
+    const confirmRemoval = () => {
+        if (!user || stale || !selected.size || removing) return;
+        let plan;
+        try {
+            plan = planSimilarImageRemoval(
+                user.id,
+                groups,
+                selected,
+                library.collections,
+            );
+        } catch (error) {
+            log.error("Invalid similar image selection", error);
+            setRemoval("changed");
+            return;
+        }
+        const shared = plan.sharedAlbums.size > 0;
+        showMiniDialog({
+            kind: "warning",
+            nonReplaceable: true,
+            title: t("similar_images_trash_title", {
+                count: plan.trash.length,
+            }),
+            message: (
+                <Stack sx={{ gap: 1 }}>
+                    <Typography>{t("similar_images_trash_message")}</Typography>
+                    {plan.replacements.some(
+                        (group) => group.retained.length > 1,
+                    ) && (
+                        <Typography>
+                            {t("similar_images_trash_multiple")}
+                        </Typography>
+                    )}
+                    {shared && (
+                        <Typography>
+                            {t("similar_images_trash_shared")}
+                        </Typography>
+                    )}
+                    {plan.trash.some((file) =>
+                        favoriteFileIDs.has(file.id),
+                    ) && (
+                        <Typography>
+                            {t("similar_images_trash_favorite")}
+                        </Typography>
+                    )}
+                </Stack>
+            ),
+            continue: {
+                text: t("move_to_trash"),
+                color: "critical",
+                action: async () => {
+                    setRemoving(true);
+                    try {
+                        const outcome = await executeSimilarImageRemoval(
+                            plan,
+                            syncLibrary,
+                        );
+                        setRemoval(outcome);
+                        if (outcome === "success")
+                            setRequest((value) => value + 1);
+                    } finally {
+                        setRemoving(false);
+                    }
+                },
+            },
+            cancel: t("cancel"),
+        });
+    };
     const openViewer = (group: SimilarImageGroup, fileID: number) => {
         const files = group.items.map(({ file }) => file);
         setViewer({ files, index: files.findIndex(({ id }) => id === fileID) });
@@ -303,12 +401,24 @@ export const SimilarImagesView: React.FC<
                 {enabled && (
                     <Button
                         onClick={refresh}
-                        disabled={scan.status === "loading"}
+                        disabled={removing || scan.status === "loading"}
                     >
                         {t("refresh")}
                     </Button>
                 )}
             </Stack>
+            {removal && (
+                <Alert
+                    severity={removal === "success" ? "success" : "warning"}
+                    onClose={
+                        removal === "success"
+                            ? () => setRemoval(undefined)
+                            : undefined
+                    }
+                >
+                    {t(`similar_images_removal_${removal}`)}
+                </Alert>
+            )}
             {mlStatus === undefined ? (
                 <CenteredFill>
                     <ActivityIndicator />
@@ -389,7 +499,7 @@ export const SimilarImagesView: React.FC<
                             </Typography>
                         )}
                     </Stack>
-                    {stale ? (
+                    {stale && !removal ? (
                         <Alert severity="info">
                             {t("similar_images_stale")}
                         </Alert>
@@ -562,10 +672,13 @@ export const SimilarImagesView: React.FC<
                                 variant="small"
                                 sx={{ color: "text.muted" }}
                             >
-                                {t("similar_images_review_only")}
+                                {t("similar_images_removal_hint")}
                             </Typography>
                         </Stack>
-                        <Stack direction="row" sx={{ gap: 1 }}>
+                        <Stack
+                            direction="row"
+                            sx={{ gap: 1, flexWrap: "wrap" }}
+                        >
                             <Button
                                 disabled={stale || !groups.length}
                                 onClick={() => resetSelection(true)}
@@ -577,6 +690,14 @@ export const SimilarImagesView: React.FC<
                                 onClick={() => resetSelection(false)}
                             >
                                 {t("deselect_all")}
+                            </Button>
+                            <Button
+                                variant="contained"
+                                color="critical"
+                                disabled={stale || removing || !summary.count}
+                                onClick={confirmRemoval}
+                            >
+                                {t("move_to_trash")}
                             </Button>
                         </Stack>
                     </Stack>
@@ -592,7 +713,7 @@ export const SimilarImagesView: React.FC<
                     hiddenCollectionIDs={library.hiddenCollectionIDs}
                     initialIndex={viewer.index}
                     onVisualFeedback={() => {
-                        /* Review-only. */
+                        /* Viewer actions are disabled in this view. */
                     }}
                 />
             )}

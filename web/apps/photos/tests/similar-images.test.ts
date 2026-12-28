@@ -4,6 +4,10 @@ import { ItemVisibility } from "ente-media/file-metadata";
 import { FileType } from "ente-media/file-type";
 import { expect, test, vi } from "vitest";
 import {
+    executeSimilarImageRemoval,
+    planSimilarImageRemoval,
+} from "../src/services/similar-image-removal";
+import {
     findSimilarImages,
     formatPhotoTimeSpan,
     orderSimilarImageItems,
@@ -17,8 +21,17 @@ import {
     type SimilarImageGroup,
 } from "../src/services/similar-images";
 
-const { scan, savedFiles, savedCollections, savedTrash } = vi.hoisted(() => ({
+const {
+    scan,
+    savedFiles,
+    savedCollections,
+    savedTrash,
+    addToCollection,
+    moveToTrash,
+} = vi.hoisted(() => ({
     scan: vi.fn(),
+    addToCollection: vi.fn(),
+    moveToTrash: vi.fn(),
     savedFiles: vi.fn(),
     savedCollections: vi.fn(),
     savedTrash: vi.fn(),
@@ -38,6 +51,8 @@ vi.mock("ente-new/photos/services/collection", async (importActual) => ({
         typeof import("ente-new/photos/services/collection")
     >()),
     savedAllCollections: savedCollections,
+    addToCollection,
+    moveToTrash,
 }));
 
 const album = (
@@ -330,4 +345,138 @@ test("show the maximum saved time gap across a burst, even when the keeper is in
     expect(formatPhotoTimeSpan(42, "en-US")).toBe("42 ms");
     expect(formatPhotoTimeSpan(1000, "en-US")).toBe("1 sec");
     expect(formatPhotoTimeSpan(1096 * 86400000, "en-US")).toBe("3 yrs");
+});
+
+const removalFixture = () => {
+    const sharedAlbum = album(4, 2);
+    sharedAlbum.sharees = [{ id: 1, role: "COLLABORATOR" }];
+    const albums = [...collections.slice(0, 3), sharedAlbum, album(5)];
+    const originals = [
+        file(1, 1),
+        file(2, 1),
+        file(2, 4),
+        file(2, 5),
+        file(3, 1),
+        file(3, 5),
+        file(3, 3),
+        file(4, 1),
+    ];
+    const items = [
+        ...similarImagesSnapshot(1, albums, originals, new Set()).values(),
+    ];
+    const group = {
+        id: 1,
+        items,
+        tier: "close",
+        furthestDistance: 0,
+        totalSize: 400,
+        newest: 4000,
+    } satisfies SimilarImageGroup;
+    const selected = new Set([2, 3]);
+    const plan = planSimilarImageRemoval(1, [group], selected, albums);
+    const sync = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    savedCollections.mockResolvedValue(albums);
+    savedFiles.mockResolvedValue(originals);
+    savedTrash.mockResolvedValue(new Set());
+    moveToTrash.mockReset();
+    addToCollection.mockReset();
+    return { albums, originals, group, plan, sync };
+};
+
+test("replaces checked copies in all missing albums before trashing from owned sources", async () => {
+    const { albums, originals, plan, sync } = removalFixture();
+    expect(plan.sharedAlbums).toEqual(new Set([4]));
+    expect(plan.additions.size).toBe(2);
+    expect(plan.additions.has(3)).toBe(false);
+    expect(plan.trash.map((f) => [f.id, f.collectionID])).toEqual([
+        [2, 1],
+        [3, 1],
+    ]);
+    addToCollection.mockImplementation(
+        (album: Collection, files: EnteFile[]) => {
+            originals.push(
+                ...files.map((f) => ({ ...f, collectionID: album.id })),
+            );
+        },
+    );
+    moveToTrash.mockImplementation(() =>
+        savedTrash.mockResolvedValue(new Set([2, 3])),
+    );
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("success");
+    expect(addToCollection).toHaveBeenCalledTimes(2);
+    for (const id of [4, 5])
+        expect(addToCollection).toHaveBeenCalledWith(
+            albums.find((a) => a.id === id),
+            [originals[0], originals[7]],
+        );
+    expect(moveToTrash).toHaveBeenCalledExactlyOnceWith([
+        originals[1],
+        originals[4],
+    ]);
+    expect(addToCollection.mock.invocationCallOrder[1]).toBeLessThan(
+        moveToTrash.mock.invocationCallOrder[0]!,
+    );
+    expect(sync).toHaveBeenCalledTimes(3);
+});
+
+test("existing retained memberships cover the album and invalid or overlapping groups are refused", () => {
+    const { albums, group } = removalFixture();
+    const plan = planSimilarImageRemoval(1, [group], new Set([1, 3]), albums);
+    expect(plan.additions.has(3)).toBe(false);
+    expect(plan.additions.has(5)).toBe(false);
+    expect(() =>
+        planSimilarImageRemoval(1, [group], new Set([1, 2, 3, 4]), albums),
+    ).toThrow();
+    expect(() =>
+        planSimilarImageRemoval(1, [group], new Set([1, 99]), albums),
+    ).toThrow();
+    expect(() =>
+        planSimilarImageRemoval(1, [group, group], new Set([1]), albums),
+    ).toThrow();
+});
+
+test("a changed membership, hidden keeper or lost shared album permission stops all writes", async () => {
+    const { albums, originals, plan, sync } = removalFixture();
+    savedFiles.mockResolvedValue([...originals, file(2, 3)]);
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("changed");
+    savedFiles.mockResolvedValue([...originals, file(1, 2)]);
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("changed");
+    savedFiles.mockResolvedValue(originals);
+    albums[3]!.sharees[0]!.role = "VIEWER";
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("permission");
+    expect(addToCollection).not.toHaveBeenCalled();
+    expect(moveToTrash).not.toHaveBeenCalled();
+});
+
+test("a failed album batch or missing replacement never reaches Trash", async () => {
+    const { plan, sync } = removalFixture();
+    addToCollection
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("Album write failed"));
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("albums");
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("albums");
+    expect(moveToTrash).not.toHaveBeenCalled();
+});
+
+test("a partial trash result requires review and an offline preflight prevents writes", async () => {
+    const { albums, group, sync } = removalFixture();
+    const plan = planSimilarImageRemoval(1, [group], new Set([4]), albums);
+    sync.mockRejectedValueOnce(new Error("Offline"));
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("sync");
+    expect(moveToTrash).not.toHaveBeenCalled();
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("trash");
+    expect(moveToTrash).toHaveBeenCalledTimes(1);
+    expect(addToCollection).not.toHaveBeenCalled();
+});
+
+test("one missing replacement among several retained photos blocks trash", async () => {
+    const { originals, plan, sync } = removalFixture();
+    addToCollection.mockImplementation(
+        (album: Collection, files: EnteFile[]) => {
+            originals.push({ ...files[0]!, collectionID: album.id });
+        },
+    );
+    expect(await executeSimilarImageRemoval(plan, sync)).toBe("albums");
+    expect(moveToTrash).not.toHaveBeenCalled();
 });
