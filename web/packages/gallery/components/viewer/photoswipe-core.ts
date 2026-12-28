@@ -79,6 +79,7 @@ export interface FileViewerPhotoSwipeCoreOptions<
         FileViewerPhotoSwipeAnnotatedFile,
 > {
     initialIndex: number;
+    pinnedInfo?: boolean;
     autoPlayMutedVideos?: boolean;
     showFullscreenButton?: boolean;
     disableEscapeClose?: boolean;
@@ -122,6 +123,7 @@ export class FileViewerPhotoSwipe<
 
     constructor({
         initialIndex,
+        pinnedInfo = false,
         autoPlayMutedVideos = false,
         haveUser,
         isPublicAlbum,
@@ -175,11 +177,20 @@ export class FileViewerPhotoSwipe<
             // PhotoSwipe's focus trap conflicts with MUI drawers and fast swipes.
             trapFocus: false,
             index: initialIndex,
-            mainClass: isPublicAlbum
-                ? "pswp-ente pswp-ente-public-album"
-                : useIslandLayout
-                  ? "pswp-ente pswp-ente-island"
-                  : "pswp-ente",
+            mainClass: pinnedInfo
+                ? "pswp-ente pswp-ente-island pswp-ente-pinned"
+                : isPublicAlbum
+                  ? "pswp-ente pswp-ente-public-album"
+                  : useIslandLayout
+                    ? "pswp-ente pswp-ente-island"
+                    : "pswp-ente",
+            ...(pinnedInfo && {
+                // Use the same CSS-sized viewport for slide geometry and controls.
+                getViewportSizeFn: (): { x: number; y: number } => ({
+                    x: pswp.element!.clientWidth,
+                    y: pswp.element!.clientHeight,
+                }),
+            }),
             ...(useIslandLayout && {
                 paddingFn: islandLayoutPadding,
                 arrowPrevSVG: slideArrowPrevSVG,
@@ -212,7 +223,11 @@ export class FileViewerPhotoSwipe<
 
                 const viewer = pswp.element!;
                 const active = document.activeElement;
-                const activeInViewer = viewer.contains(active);
+                const details = pinnedInfo
+                    ? document.querySelector(".ente-pinned-info")
+                    : null;
+                const activeInViewer =
+                    viewer.contains(active) || !!details?.contains(active);
                 if (!activeInViewer && active?.closest('[aria-modal="true"]')) {
                     return;
                 }
@@ -226,11 +241,15 @@ export class FileViewerPhotoSwipe<
                 areFullscreenUIControlsHiddenByShortcut = false;
                 clearFullscreenUIControlsHideTimer();
 
+                const selector =
+                    "button, a[href], input, select, textarea, [tabindex]";
                 const controls = Array.from(
-                    viewer.querySelectorAll<HTMLElement>(
-                        "button, a[href], input, select, textarea, [tabindex]",
-                    ),
+                    viewer.querySelectorAll<HTMLElement>(selector),
                 );
+                if (details)
+                    controls.push(
+                        ...details.querySelectorAll<HTMLElement>(selector),
+                    );
                 const isTabbable = (el: HTMLElement) =>
                     el.tabIndex >= 0 &&
                     !el.matches(":disabled") &&
@@ -334,6 +353,9 @@ export class FileViewerPhotoSwipe<
         };
 
         const currentFileAnnotation = () => currentAnnotatedFile().annotation;
+        if (pinnedInfo) {
+            pswp.on("change", () => currentAnnotatedFile());
+        }
 
         let lastFiles = delegate.getFiles();
         let slideBeforeFilesUpdate: PhotoSwipe["currSlide"];
@@ -1388,14 +1410,15 @@ export class FileViewerPhotoSwipe<
                 });
             }
 
-            ui.registerElement({
-                name: "info",
-                title: t("info"),
-                order: 13,
-                isButton: true,
-                html: createPSRegisterElementIconHTML("info"),
-                onClick: handleViewInfo,
-            });
+            if (!pinnedInfo)
+                ui.registerElement({
+                    name: "info",
+                    title: t("info"),
+                    order: 13,
+                    isButton: true,
+                    html: createPSRegisterElementIconHTML("info"),
+                    onClick: handleViewInfo,
+                });
 
             const shouldShowMoreButton = !showFullscreenButton || haveUser;
 
@@ -1526,9 +1549,10 @@ export class FileViewerPhotoSwipe<
                             moreLink.addEventListener("click", handleViewInfo);
                             captionP.appendChild(moreLink);
                         }
-                        captionEl.style.display = captionText?.trim()
-                            ? "block"
-                            : "none";
+                        captionEl.style.display =
+                            !pinnedInfo && captionText?.trim()
+                                ? "block"
+                                : "none";
                         captionEl.classList.toggle(
                             "ente-video",
                             fileType == FileType.video,
@@ -1801,7 +1825,7 @@ export class FileViewerPhotoSwipe<
                         cb = handleToggleFavoriteIfEnabled;
                         break;
                     case "i":
-                        cb = handleViewInfo;
+                        if (!pinnedInfo) cb = handleViewInfo;
                         break;
                     case "k":
                         cb = handleDownloadIfEnabled;

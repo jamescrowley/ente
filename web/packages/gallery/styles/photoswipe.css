@@ -800,6 +800,52 @@ body:has(
     }
 }
 
+/* The pinned details panel shares the viewport with PhotoSwipe. */
+.pswp-ente-pinned,
+.ente-pinned-info {
+    --details-width: min(425px, 40vw);
+    --details-height: 0px;
+    background-color: #161616;
+}
+
+.pswp-ente.pswp-ente-pinned {
+    width: calc(100% - var(--details-width));
+    height: calc(100% - var(--details-height));
+}
+
+.ente-pinned-info.MuiDrawer-root {
+    position: fixed;
+    inset: var(--details-height) 0 0 auto;
+    width: var(--details-width);
+    z-index: var(--mui-zIndex-drawer);
+}
+
+.ente-pinned-info.MuiDrawer-root .MuiDrawer-paper {
+    left: 0;
+    right: 11px;
+    width: auto;
+    max-width: none;
+    position: absolute;
+}
+
+@media (width < 700px) {
+    .pswp-ente-pinned,
+    .ente-pinned-info {
+        --details-width: 0px;
+        --details-height: 60vh;
+    }
+
+    .ente-pinned-info.MuiDrawer-root {
+        width: 100%;
+    }
+
+    .ente-pinned-info.MuiDrawer-root .MuiDrawer-paper {
+        top: 0;
+        left: 8px;
+        right: 8px;
+    }
+}
+
 .pswp-ente-island {
     --ente-island-ground: #161616;
     --pswp-bg: var(--ente-island-ground);

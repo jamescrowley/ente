@@ -756,6 +756,7 @@ export const SimilarImagesView: React.FC<
             {viewer && viewerAllowed && (
                 <FileViewer
                     open
+                    pinnedInfo
                     onClose={closeViewer}
                     files={viewer.files}
                     fileCollectionIDs={library.fileNormalCollectionIDs}

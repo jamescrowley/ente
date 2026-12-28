@@ -99,6 +99,7 @@ export interface FileInfoExif {
 export type FileInfoProps = ModalVisibilityProps & {
     file: EnteFile;
     exif: FileInfoExif | undefined;
+    pinned?: boolean;
     allowEdits?: boolean;
     allowMap?: boolean;
     showCollections?: boolean;
@@ -118,6 +119,7 @@ export const FileInfo: React.FC<FileInfoProps> = ({
     onClose,
     file,
     exif,
+    pinned = false,
     allowEdits,
     allowMap,
     showCollections,
@@ -130,6 +132,11 @@ export const FileInfo: React.FC<FileInfoProps> = ({
     onSelectPerson,
     onNavigationLockChange,
 }) => {
+    const headerRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (pinned)
+            headerRef.current?.closest(".MuiDrawer-paper")?.scrollTo(0, 0);
+    }, [pinned, file.id]);
     const { mapEnabled } = useSettingsSnapshot();
     const peopleState = usePeopleStateSnapshot();
     const { showMiniDialog, onGenericError } = useBaseContext();
@@ -258,15 +265,17 @@ export const FileInfo: React.FC<FileInfoProps> = ({
     }, [onNavigationLockChange, navigationLocked]);
 
     return (
-        <FileInfoSidebar open={open} onClose={handleClose}>
-            <FileInfoHeader>
-                <IconButton aria-label={t("go_back")} onClick={handleClose}>
-                    <HugeiconsIcon
-                        icon={ArrowLeft01Icon}
-                        size={20}
-                        strokeWidth={1.8}
-                    />
-                </IconButton>
+        <FileInfoSidebar open={open} onClose={handleClose} pinned={pinned}>
+            <FileInfoHeader ref={headerRef}>
+                {!pinned && (
+                    <IconButton aria-label={t("go_back")} onClick={handleClose}>
+                        <HugeiconsIcon
+                            icon={ArrowLeft01Icon}
+                            size={20}
+                            strokeWidth={1.8}
+                        />
+                    </IconButton>
+                )}
                 <Typography
                     component="h2"
                     variant="h5"
@@ -274,9 +283,11 @@ export const FileInfo: React.FC<FileInfoProps> = ({
                 >
                     {t("details")}
                 </Typography>
-                <IconButton aria-label={t("close")} onClick={handleClose}>
-                    <HugeiconsIcon icon={Cancel01Icon} size={20} />
-                </IconButton>
+                {!pinned && (
+                    <IconButton aria-label={t("close")} onClick={handleClose}>
+                        <HugeiconsIcon icon={Cancel01Icon} size={20} />
+                    </IconButton>
+                )}
             </FileInfoHeader>
             <Stack sx={{ pb: 3, gap: 2 }}>
                 <Caption
@@ -478,7 +489,7 @@ export const FileInfo: React.FC<FileInfoProps> = ({
                     </Typography>
                 )}
             </Stack>
-            <FileInfoNavigationHint />
+            {!pinned && <FileInfoNavigationHint />}
             <RawExif {...rawExifVisibilityProps} tags={exif?.tags} />
 
             {canAddPerson && (
@@ -639,9 +650,17 @@ const annotateExif = (
 };
 
 const FileInfoSidebar = styled(
-    (props: Pick<DialogProps, "open" | "onClose" | "children">) => (
+    ({
+        pinned,
+        className,
+        ...props
+    }: Pick<DialogProps, "open" | "onClose" | "children" | "className"> & {
+        pinned?: boolean;
+    }) => (
         <SidebarDrawer
             {...props}
+            variant={pinned ? "permanent" : "temporary"}
+            className={pinned ? `ente-pinned-info ${className}` : className}
             maxWidth="425px"
             anchor="right"
             // Avoid MUI's aria-hidden focus warning when this closes.
