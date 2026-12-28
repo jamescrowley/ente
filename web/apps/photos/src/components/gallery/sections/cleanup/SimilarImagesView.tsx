@@ -69,6 +69,11 @@ import Autosizer from "react-virtualized-auto-sizer";
 import { VariableSizeList, type ListChildComponentProps } from "react-window";
 import type { GallerySectionProps } from "../types";
 
+const reviewFilters = ["all", "review", "unflagged"] as const;
+type ReviewFilter = (typeof reviewFilters)[number];
+
+const matchesReviewFilter = (group: SimilarImageGroup, filter: ReviewFilter) =>
+    filter === "all" || (filter === "review") === !!group.reviewReasons?.length;
 const tiers = ["close", "similar", "related"] as const;
 const tierLabel = (tier: SimilarImagesTier) => {
     switch (tier) {
@@ -108,7 +113,7 @@ export const SimilarImagesView: React.FC<
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
     const [sameFilename, setSameFilename] = useState(false);
-    const [reviewOnly, setReviewOnly] = useState(false);
+    const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState("all");
     const [keeper, setKeeper] = useState<SimilarImagesKeeper>("best");
@@ -244,12 +249,19 @@ export const SimilarImagesView: React.FC<
                 visibleGroups.filter(
                     (group) =>
                         group.tier === tier &&
-                        (!reviewOnly || group.reviewReasons.length),
+                        matchesReviewFilter(group, reviewFilter),
                 ),
                 sort,
             ),
-        [visibleGroups, tier, sort, reviewOnly],
+        [visibleGroups, tier, sort, reviewFilter],
     );
+    const groupCount = (level: SimilarImagesTier, filter: ReviewFilter) =>
+        t("similar_images_groups", {
+            count: visibleGroups.filter(
+                (group) =>
+                    group.tier === level && matchesReviewFilter(group, filter),
+            ).length,
+        });
     const selected = useMemo(
         () => suggestedSimilarImageSelection(groups, overrides),
         [groups, overrides],
@@ -565,7 +577,7 @@ export const SimilarImagesView: React.FC<
                                 <Tab
                                     key={value}
                                     value={value}
-                                    label={`${tierLabel(value)} (${t("similar_images_groups", { count: visibleGroups.filter((group) => group.tier === value && (!reviewOnly || group.reviewReasons.length)).length })})`}
+                                    label={`${tierLabel(value)} (${groupCount(value, reviewFilter)})`}
                                 />
                             ))}
                         </Tabs>
@@ -659,18 +671,25 @@ export const SimilarImagesView: React.FC<
                                 }
                                 label={t("similar_images_same_filename")}
                             />
-                            <FormControlLabel
-                                sx={{ m: 0 }}
-                                control={
-                                    <Checkbox
-                                        checked={reviewOnly}
-                                        onChange={(_, checked) =>
-                                            setReviewOnly(checked)
-                                        }
-                                    />
+                            <TextField
+                                select
+                                size="small"
+                                label={t("similar_images_review_status")}
+                                value={reviewFilter}
+                                onChange={(event) =>
+                                    setReviewFilter(
+                                        event.target.value as ReviewFilter,
+                                    )
                                 }
-                                label={`${t("similar_images_review")} (${t("similar_images_groups", { count: visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length })})`}
-                            />
+                                sx={{ minWidth: 245 }}
+                            >
+                                {reviewFilters.map((value) => (
+                                    <MenuItem key={value} value={value}>
+                                        {t(`similar_images_filter_${value}`)} (
+                                        {groupCount(tier, value)})
+                                    </MenuItem>
+                                ))}
+                            </TextField>
                         </Stack>
                     </Stack>
                     {groups.length === 0 ? (
