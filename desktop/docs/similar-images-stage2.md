@@ -1,12 +1,29 @@
-# Similar images desktop prototype — Stage 2
+# Similar images desktop prototype — review and removal
 
 23 December 2026. Extends the [Stage 1 native prototype](similar-images-stage1.md) on the `desktop-similar-images` branch.
+
+Updated 29 December 2026 for the review and removal changes through `555c391cfa`. The benchmark results below describe the original Stage 2 build.
 
 ## Review flow
 
 Desktop now exposes **Free up space → Similar images** and the corresponding sidebar search shortcut. The review screen uses the existing Photos theme, thumbnail cards, full-size viewer and gallery cleanup navigation. It reports scan coverage and missing compatible CLIP indexes, offers a refresh and retry, and displays Close, Similar and Related groups. Users can sort groups by total size, newest timestamp or member count, compare previews and select individual files. Suggested selection retains the first image and additional favorites. The selection summary is scoped to the current tab and at least one member of every group is retained. Machine learning enablement uses the existing consent flow.
 
-The review view has temporary selections and exposes no mutation of photo or album records. Explicit-selection removal and its confirmation are Stage 3.
+### Matching and review decisions
+
+- The native scan assigns Close matches first (distance ≤ 0.001). The wider pass uses remaining files with matching people, up to 0.04. Similar ends at 0.02 and Related covers the rest. A file appears in only one group. A close pair can therefore exclude a third copy that would qualify for the wider pass.
+- Format filters use original extensions and treat JPG and JPEG alike. Same filename rescans within repeated display names, including the extension and ignoring case. This lets two same-name copies match even when the unrestricted scan would put them in different groups. Changing either matching filter resets selections.
+- Best copy defaults to favorites, then pixel count. At equal resolution, JPEGs at least 10% smaller than the largest JPEG fall behind it. Date evidence then favors explicit edits, saved photo dates and corroborated timestamped filenames. Earlier dates and larger sizes break ties. File size is a heuristic for quality.
+- Review status filters the current tier by all groups, any warning, no warnings or a specific reason. A group can have several reasons. Counts on the tabs and filter refer to groups. The footer counts selected images and the groups containing them. Manual choices survive review-filter changes. Details stays open beside the preview or below it on narrow windows.
+- Warnings suppress automatic selection for the whole group. The checks compare saved dates, captions, edits, time zones, camera details, named people and Live Photo motion against retained copies. Location coverage and coordinate differences are checked across the group. The confirmation reevaluates the actual manual choices.
+- Consecutively numbered RAW files with equal stored creation times and different hashes trigger Possible bracket or burst. This catches intentional variants such as Sony white balance and DRO brackets without downloading originals. Confirming the camera mode requires MakerNotes. A missing hash or differing creation times can defeat this heuristic.
+
+### Removal and recovery
+
+The [removal service](../../web/apps/photos/src/services/similar-image-removal.ts) freezes the checked images in the current view. At least one copy must remain in each group. The confirmation highlights shared albums, favorites and metadata risks. Trash affects the Ente account and every synced client, including when the local Desktop profile is a clone.
+
+Following mobile's Similar images flow, each affected album that lacks a retained copy receives all retained copies from that group. Favorites and Uncategorized are excluded from automatic additions. A manually selected favorite can lose its favorite status. Desktop checks ownership and destination permissions, syncs and verifies the replacements before sending Trash requests through owned collection IDs. Missing permissions or unconfirmed replacements stop the move to Trash.
+
+Album additions and Trash batches are separate operations. After an interruption, some additions or moves may have succeeded. Sync, check Trash and the affected albums, then refresh the review before retrying. The service does not transfer EXIF or other file metadata.
 
 ## Scan and lifecycle
 
@@ -20,7 +37,7 @@ Person assignments come from the synced cgroup snapshot, resolved using the shar
 
 The native utility process accepts only one active scan. Each scan gets a fresh encrypted index and ephemeral key. Cancel, navigation, logout and ML disable stop further batches and suppress late results. During native grouping, cancellation suppresses the result immediately, while the asynchronous native task finishes and deletes its scratch files. A new scan waits for the cancelled native task to release the index. The utility process also disposes of an unfinished scan when its message port closes. Abandoned scratch directories are purged at application startup, utility-process replacement and process exit. No embedding data or key is written to logs.
 
-A CLIP revision tracks saved-index changes during paging, and cgroup timestamps detect changed person assignments. Gallery library, indexing and people-state updates mark completed reviews stale. Refresh reconstructs the scan and suggested selection. Groups and previews containing images now hidden, trashed, absent from the library or owned by another account are suppressed.
+A CLIP revision tracks saved-index changes during paging, and cgroup timestamps detect changed person assignments. Changes to reviewable membership, file versions or favorites invalidate a review. An unchanged background pull preserves it. Index changes show an advisory while review remains available. Refresh reconstructs the scan and suggested selection. Groups and previews containing images now hidden, trashed, absent from the library or owned by another account are suppressed.
 
 ## Actual Electron measurements
 
@@ -44,7 +61,7 @@ The real Electron integration fixture exercised all three distance tiers, abando
 - The three existing Photos WASM packages and the Desktop Photos renderer production build succeeded. Web and Desktop TypeScript checks and targeted ESLint passed.
 - A hidden Electron fixture rendered the actual review component against a synthetic library with mocked thumbnails, ML consent and preview. It verified the coverage message, default selection, active-tab selection isolation, retained-image guard, preview opening and closing, refresh, failure/retry, stale hidden-image suppression and enabling ML. The fixture uses no real account or deletion API.
 
-The real account/Museum Desktop flow and Linux/Windows package builds remain release verification work. The UI follows the proposed review behavior for maintainer discussion; decisions about the removal confirmation, album preservation and favorites selected for trash belong to Stage 3.
+The updated branch passed 600 Photos tests, targeted lint and the Desktop renderer build. Removal tests use mocked album and Trash operations. A live end-to-end removal against Museum, including failure recovery and shared albums, and Linux/Windows package builds remain release verification work.
 
 ## Reproduction
 
