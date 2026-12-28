@@ -443,7 +443,13 @@ const hasRawSequence = (items: SimilarImageItem[]) => {
         const number = Number(digits);
         if (!Number.isSafeInteger(number)) continue;
         const key = `${creationTime}:${ext!.toLowerCase()}:${prefix!.toLowerCase()}:`;
-        for (const neighbor of [number - 1, number + 1]) {
+        // A three-frame bracket can split across groups, leaving only its endpoints.
+        for (const neighbor of [
+            number - 2,
+            number - 1,
+            number + 1,
+            number + 2,
+        ]) {
             const other = frames.get(`${key}${neighbor}`);
             if (other && other !== hash) return true;
         }
