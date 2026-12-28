@@ -139,10 +139,11 @@ const largeFilesView: GallerySectionDefinition["View"] = ({
 );
 const similarImagesView: GallerySectionDefinition["View"] = ({
     library,
+    operations,
     presentation,
 }) => (
     <GallerySectionLayout presentation={presentation}>
-        <SimilarImagesView library={library} />
+        <SimilarImagesView library={library} operations={operations} />
     </GallerySectionLayout>
 );
 const feedSelected: NonNullable<
