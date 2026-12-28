@@ -302,6 +302,38 @@ test("favorites take priority, then resolution, with conflicting metadata flagge
     expect(rank([small, large, file(3, 3)]).items[0]!.file.id).toBe(3);
 });
 
+test("a single location flags the four-copy group regardless of which copy ranks first", () => {
+    const copies = [1306791, 1119126, 885113, 885067].map((size, i) =>
+        file(i + 1, 1, size),
+    );
+    for (const entry of copies) {
+        entry.metadata.title =
+            entry.id === 1 ? "25693409735.jpg" : "IMG_4188.jpg";
+        entry.pubMagicMetadata = {
+            data: { w: 2272, h: 1704, dateTime: "2006-08-20T18:11:54.000" },
+        } as EnteFile["pubMagicMetadata"];
+    }
+    const located = copies[0]!;
+    located.metadata.latitude = 1;
+    located.metadata.longitude = 2;
+    for (const group of [
+        rank(copies),
+        rank([...copies, file(2, 3, 1119126)]),
+    ]) {
+        expect(group.locatedCount).toBe(1);
+        expect(group.reviewReasons).toEqual(["location"]);
+        expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    }
+    expect(rank(copies).items[0]!.file.id).toBe(1);
+    const other = copies[1]!;
+    other.pubMagicMetadata!.data.lat = 1;
+    other.pubMagicMetadata!.data.long = 2;
+    expect(rank([located, other]).reviewReasons).toEqual([]);
+    other.pubMagicMetadata!.data.long = 3;
+    expect(rank([located, other]).reviewReasons).toEqual(["location"]);
+    expect(rank(copies.slice(2)).reviewReasons).toEqual([]);
+});
+
 test("unchanged background pulls preserve review, but changes to membership, file versions or favorites invalidate it", () => {
     const before = {
         userID: 1,

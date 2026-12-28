@@ -826,7 +826,17 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                                               i18n.language,
                                           ),
                                       })
-                                    : t(`similar_images_review_${reason}`),
+                                    : reason === "location" &&
+                                        group.locatedCount !==
+                                            group.items.length
+                                      ? t(
+                                            "similar_images_review_location_count",
+                                            {
+                                                located: group.locatedCount,
+                                                total: group.items.length,
+                                            },
+                                        )
+                                      : t(`similar_images_review_${reason}`),
                             )
                             .join(" · ")}
                     </Typography>

@@ -39,6 +39,7 @@ export interface SimilarImageGroup {
     newest: number;
     reviewReasons?: ReviewReason[];
     dateSpanMs?: number;
+    locatedCount?: number;
 }
 
 type ReviewReason = "date" | "conflict" | "caption" | "location";
@@ -354,7 +355,10 @@ const reviewDetails = (items: SimilarImageItem[]) => {
     let earliest = date ?? Infinity;
     let latest = date ?? -Infinity;
     const caption = keeper.pubMagicMetadata?.data.caption?.trim();
-    const location = fileLocation(keeper);
+    const locations = items
+        .map(({ file }) => fileLocation(file))
+        .filter((location) => location !== undefined);
+    const firstLocation = locations[0];
     const reasons = new Set<ReviewReason>();
     for (const item of items.slice(1)) {
         const other = recordedPhotoDate(item.file)?.getTime();
@@ -368,15 +372,20 @@ const reviewDetails = (items: SimilarImageItem[]) => {
             reasons.add(date === undefined ? "date" : "conflict");
         const otherCaption = item.file.pubMagicMetadata?.data.caption?.trim();
         if (otherCaption && otherCaption !== caption) reasons.add("caption");
-        const otherLocation = fileLocation(item.file);
-        if (
-            otherLocation &&
-            (location?.latitude !== otherLocation.latitude ||
-                location.longitude !== otherLocation.longitude)
-        )
-            reasons.add("location");
     }
+    // A location on the keeper alone can also distinguish a copy worth retaining.
+    if (
+        locations.length > 0 &&
+        (locations.length !== items.length ||
+            locations.some(
+                (location) =>
+                    location.latitude !== firstLocation!.latitude ||
+                    location.longitude !== firstLocation!.longitude,
+            ))
+    )
+        reasons.add("location");
     return {
+        locatedCount: locations.length,
         reviewReasons: [...reasons],
         dateSpanMs: latest > earliest ? latest - earliest : undefined,
     };
