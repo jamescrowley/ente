@@ -229,6 +229,61 @@ test("format matching partitions original extensions and JPEG includes JPG", asy
     expect((await run("all")).eligible).toBe(4);
 });
 
+test("same filename scans repeated names independently of other close matches", async () => {
+    const entries = [
+        "IMG_4188.jpg",
+        "img_4188.JPG",
+        "25693409735.jpg",
+        "IMG_4188.png",
+        "IMG_4188.png",
+    ].map((title, index) => {
+        const entry = file(index + 1, 1);
+        entry.metadata.title = title;
+        return entry;
+    });
+    savedCollections.mockResolvedValue(collections);
+    savedFiles.mockResolvedValue([...entries, file(1, 3)]);
+    savedTrash.mockResolvedValue(new Set());
+    scan.mockResolvedValue({ groups: [], checked: 0, stale: false });
+    const run = (format: string) =>
+        findSimilarImages(vi.fn(), new AbortController().signal, format, true);
+    const result = await run("all");
+    expect(result.formats).toEqual(["jpg", "png"]);
+    expect(result.eligible).toBe(4);
+    expect(scan).toHaveBeenLastCalledWith(
+        [
+            { fileId: 5, createdAtMicros: 5000, partition: "4" },
+            { fileId: 4, createdAtMicros: 4000, partition: "4" },
+            { fileId: 2, createdAtMicros: 2000, partition: "1" },
+            { fileId: 1, createdAtMicros: 1000, partition: "1" },
+        ],
+        expect.any(Function),
+        expect.any(AbortSignal),
+    );
+    expect((await run("ext:jpg")).eligible).toBe(2);
+    savedTrash.mockResolvedValue(new Set([2]));
+    expect((await run("ext:jpg")).eligible).toBe(0);
+});
+
+test("same filename respects edited display names and the original format restriction", async () => {
+    const first = file(1, 1);
+    const second = file(2, 1);
+    first.metadata.title = "original.jpg";
+    second.metadata.title = "other.png";
+    for (const entry of [first, second])
+        entry.pubMagicMetadata = {
+            data: { editedName: "Photo.jpg" },
+        } as EnteFile["pubMagicMetadata"];
+    savedCollections.mockResolvedValue(collections);
+    savedFiles.mockResolvedValue([first, second]);
+    savedTrash.mockResolvedValue(new Set());
+    scan.mockResolvedValue({ groups: [], checked: 0, stale: false });
+    const run = (format: string) =>
+        findSimilarImages(vi.fn(), new AbortController().signal, format, true);
+    expect((await run("all")).eligible).toBe(2);
+    expect((await run("same")).eligible).toBe(0);
+});
+
 const rank = (files: EnteFile[]) => {
     const items = [
         ...similarImagesSnapshot(1, collections, files, new Set()).values(),

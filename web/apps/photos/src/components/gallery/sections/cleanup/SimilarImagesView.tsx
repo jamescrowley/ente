@@ -105,6 +105,7 @@ export const SimilarImagesView: React.FC<
     const [scan, setScan] = useState<ScanState>({ status: "loading" });
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
+    const [sameFilename, setSameFilename] = useState(false);
     const [reviewOnly, setReviewOnly] = useState(false);
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState("all");
@@ -173,6 +174,7 @@ export const SimilarImagesView: React.FC<
             },
             controller.signal,
             format,
+            sameFilename,
         )
             .then((result) => {
                 finished = true;
@@ -192,7 +194,7 @@ export const SimilarImagesView: React.FC<
                 setScan({ status: "failed" });
             });
         return () => controller.abort();
-    }, [enabled, request, user?.id, format]);
+    }, [enabled, request, user?.id, format, sameFilename]);
 
     const viewerAllowed =
         enabled && viewer?.files.every(({ id }) => reviewableIDs.has(id));
@@ -589,18 +591,6 @@ export const SimilarImagesView: React.FC<
                                     {t("similar_images_keep_best")}
                                 </MenuItem>
                             </TextField>
-                            <FormControlLabel
-                                sx={{ m: 0 }}
-                                control={
-                                    <Checkbox
-                                        checked={reviewOnly}
-                                        onChange={(_, checked) =>
-                                            setReviewOnly(checked)
-                                        }
-                                    />
-                                }
-                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
-                            />
                             <TextField
                                 select
                                 size="small"
@@ -624,13 +614,44 @@ export const SimilarImagesView: React.FC<
                                 </MenuItem>
                             </TextField>
                         </Stack>
+                        <Stack
+                            direction="row"
+                            sx={{ gap: 1, flexWrap: "wrap" }}
+                        >
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={sameFilename}
+                                        onChange={(_, checked) =>
+                                            setSameFilename(checked)
+                                        }
+                                    />
+                                }
+                                label={t("similar_images_same_filename")}
+                            />
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={reviewOnly}
+                                        onChange={(_, checked) =>
+                                            setReviewOnly(checked)
+                                        }
+                                    />
+                                }
+                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
+                            />
+                        </Stack>
                     </Stack>
                     {groups.length === 0 ? (
                         <CenteredFill>
                             <Typography sx={{ color: "text.muted" }}>
                                 {result!.checked === 0 && result!.eligible > 0
                                     ? t("similar_images_no_indexes")
-                                    : t("similar_images_no_groups")}
+                                    : sameFilename && !result!.eligible
+                                      ? t("similar_images_no_repeat_names")
+                                      : t("similar_images_no_groups")}
                             </Typography>
                         </CenteredFill>
                     ) : (

@@ -188,6 +188,7 @@ export const findSimilarImages = async (
     onProgress: (progress: SimilarImagesProgress) => void,
     signal: AbortSignal,
     format = "all",
+    sameFilename = false,
 ): Promise<SimilarImagesResult> => {
     const userID = ensureLocalUser().id;
     const [collections, files, trashIDs] = await Promise.all([
@@ -199,6 +200,7 @@ export const findSimilarImages = async (
     const byFile = similarImagesSnapshot(userID, collections, files, trashIDs);
     const formats = new Set<string>();
     const candidates: SimilarImagesCandidate[] = [];
+    const byName = new Map<string, SimilarImagesCandidate[]>();
     for (const { file } of byFile.values()) {
         const ext = imageFormat(file);
         if (ext) formats.add(ext);
@@ -207,11 +209,30 @@ export const findSimilarImages = async (
             (!ext || (format !== "same" && format !== "ext:" + ext))
         )
             continue;
-        candidates.push({
+        const candidate: SimilarImagesCandidate = {
             fileId: file.id,
             createdAtMicros: fileCreationTime(file),
             ...(format === "same" ? { partition: ext } : {}),
-        });
+        };
+        if (!sameFilename) {
+            candidates.push(candidate);
+            continue;
+        }
+        // Match the displayed name, including the extension. Keep any original
+        // format restriction even when a display name was edited.
+        const name = fileFileName(file).normalize("NFC").toLowerCase();
+        if (!name) continue;
+        const key = JSON.stringify([candidate.partition, name]);
+        const matches = byName.get(key) ?? [];
+        matches.push(candidate);
+        byName.set(key, matches);
+    }
+    // Only index repeated names. An opaque partition keeps filenames in the UI.
+    for (const matches of byName.values()) {
+        if (matches.length < 2) continue;
+        const partition = String(matches[0]!.fileId);
+        for (const candidate of matches)
+            candidates.push({ ...candidate, partition });
     }
     candidates.sort((a, b) => b.fileId - a.fileId);
     const result = await scanSimilarImages(candidates, onProgress, signal);

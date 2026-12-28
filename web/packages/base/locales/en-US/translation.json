@@ -867,6 +867,8 @@
     "similar_images_index_updated": "The image index changed during or after this scan. You can continue reviewing or refresh for the latest matches.",
     "similar_images_format": "Format",
     "similar_images_all_formats": "All formats",
+    "similar_images_same_filename": "Same filename",
+    "similar_images_no_repeat_names": "No repeated filenames in this format.",
     "similar_images_same_format": "Same format only",
     "similar_images_keep_first": "Keep first",
     "similar_images_keep_favorite": "Favorite, then largest",
