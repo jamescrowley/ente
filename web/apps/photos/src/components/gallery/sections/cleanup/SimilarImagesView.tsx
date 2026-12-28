@@ -3,12 +3,15 @@ import { SectionBackButton } from "@/components/gallery/SectionBackButton";
 import { FaceConsent } from "@/components/sidebar/preferences/MLSettings";
 import {
     findSimilarImages,
+    orderSimilarImageItems,
+    recordedPhotoDate,
     similarImageSelectionSummary,
     sortSimilarImageGroups,
     suggestedSimilarImageSelection,
     toggleSimilarImageSelection,
     type SimilarImageGroup,
     type SimilarImageItem,
+    type SimilarImagesKeeper,
     type SimilarImagesResult,
     type SimilarImagesSort,
 } from "@/services/similar-images";
@@ -45,7 +48,13 @@ import { enableML } from "ente-new/photos/services/ml";
 import type { SimilarImagesProgress } from "ente-new/photos/services/ml/similar-images";
 import { usePhotosAppContext } from "ente-new/photos/types/context";
 import { t } from "i18next";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "react";
 import Autosizer from "react-virtualized-auto-sizer";
 import { VariableSizeList, type ListChildComponentProps } from "react-window";
 import type { GallerySectionProps } from "../types";
@@ -83,7 +92,9 @@ export const SimilarImagesView: React.FC<
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
     const [sort, setSort] = useState<SimilarImagesSort>("size");
-    const [selected, setSelected] = useState<Set<number>>(new Set());
+    const [format, setFormat] = useState("all");
+    const [keeper, setKeeper] = useState<SimilarImagesKeeper>("favorite");
+    const [overrides, setOverrides] = useState(new Map<number, Set<number>>());
     const [viewer, setViewer] = useState<{
         files: EnteFile[];
         index: number;
@@ -132,15 +143,18 @@ export const SimilarImagesView: React.FC<
         const started = latestRevision.current;
         let finished = false;
         setScan({ status: "loading" });
-        setSelected(new Set());
-        void findSimilarImages((progress) => {
-            if (!controller.signal.aborted && !finished)
-                setScan({ status: "loading", progress });
-        }, controller.signal)
+        setOverrides(new Map());
+        void findSimilarImages(
+            (progress) => {
+                if (!controller.signal.aborted && !finished)
+                    setScan({ status: "loading", progress });
+            },
+            controller.signal,
+            format,
+        )
             .then((result) => {
                 finished = true;
                 if (controller.signal.aborted) return;
-                setSelected(suggestedSimilarImageSelection(result.groups));
                 setScan({
                     status: "complete",
                     result,
@@ -155,7 +169,7 @@ export const SimilarImagesView: React.FC<
                 setScan({ status: "failed" });
             });
         return () => controller.abort();
-    }, [enabled, request, user?.id]);
+    }, [enabled, request, user?.id, format]);
 
     const reviewableIDs = useMemo(() => {
         const trashIDs = new Set(library.trashItems.map(({ file }) => file.id));
@@ -196,19 +210,27 @@ export const SimilarImagesView: React.FC<
     const stale =
         scan.status === "complete" &&
         (scan.result.stale || scan.revision !== revision);
+    const visibleGroups = useMemo(
+        () =>
+            result?.groups.filter((group) =>
+                group.items.every(({ file }) => reviewableIDs.has(file.id)),
+            ) ?? [],
+        [result, reviewableIDs],
+    );
     const groups = useMemo(
         () =>
             sortSimilarImageGroups(
-                result?.groups.filter(
-                    (group) =>
-                        group.tier === tier &&
-                        group.items.every(({ file }) =>
-                            reviewableIDs.has(file.id),
-                        ),
-                ) ?? [],
+                orderSimilarImageItems(
+                    visibleGroups.filter((group) => group.tier === tier),
+                    keeper,
+                ),
                 sort,
             ),
-        [result, tier, sort, reviewableIDs],
+        [visibleGroups, tier, keeper, sort],
+    );
+    const selected = useMemo(
+        () => suggestedSimilarImageSelection(groups, overrides),
+        [groups, overrides],
     );
     const summary = similarImageSelectionSummary(groups, selected);
     const refresh = () => setRequest((value) => value + 1);
@@ -217,26 +239,30 @@ export const SimilarImagesView: React.FC<
         setViewer({ files, index: files.findIndex(({ id }) => id === fileID) });
         setIsFileViewerOpen?.(true);
     };
-    const closeViewer = () => {
+    // FileViewer recreates PhotoSwipe when onClose changes, losing the Info panel.
+    const closeViewer = useCallback(() => {
         setViewer(undefined);
         setIsFileViewerOpen?.(false);
+    }, [setIsFileViewerOpen]);
+
+    const toggle = (group: SimilarImageGroup, id: number) => {
+        setOverrides((previous) => {
+            const next = new Map(previous);
+            const current = suggestedSimilarImageSelection([group], previous);
+            next.set(group.id, toggleSimilarImageSelection(current, group, id));
+            return next;
+        });
     };
-    const selectSuggested = () =>
-        setSelected((previous) => {
-            const next = new Set(previous);
-            for (const { items } of groups)
-                for (const { file } of items) next.delete(file.id);
-            for (const id of suggestedSimilarImageSelection(groups))
-                next.add(id);
+    const resetSelection = (suggested: boolean) => {
+        setOverrides((previous) => {
+            const next = new Map(previous);
+            for (const group of groups) {
+                if (suggested) next.delete(group.id);
+                else next.set(group.id, new Set());
+            }
             return next;
         });
-    const deselect = () =>
-        setSelected((previous) => {
-            const next = new Set(previous);
-            for (const { items } of groups)
-                for (const { file } of items) next.delete(file.id);
-            return next;
-        });
+    };
 
     return (
         <Stack
@@ -360,14 +386,7 @@ export const SimilarImagesView: React.FC<
                         )}
                     </Stack>
                     {stale && (
-                        <Alert
-                            severity="info"
-                            action={
-                                <Button onClick={refresh}>
-                                    {t("refresh")}
-                                </Button>
-                            }
-                        >
+                        <Alert severity="info">
                             {t("similar_images_stale")}
                         </Alert>
                     )}
@@ -376,6 +395,7 @@ export const SimilarImagesView: React.FC<
                         sx={{
                             alignItems: { sm: "center" },
                             justifyContent: "space-between",
+                            flexWrap: "wrap",
                             gap: 1,
                         }}
                     >
@@ -390,30 +410,84 @@ export const SimilarImagesView: React.FC<
                                 <Tab
                                     key={value}
                                     value={value}
-                                    label={`${tierLabel(value)} (${result!.groups.filter((group) => group.tier === value).length})`}
+                                    label={`${tierLabel(value)} (${visibleGroups.filter((group) => group.tier === value).length})`}
                                 />
                             ))}
                         </Tabs>
-                        <TextField
-                            select
-                            size="small"
-                            label={t("sort_by")}
-                            value={sort}
-                            onChange={(event) =>
-                                setSort(event.target.value as SimilarImagesSort)
-                            }
-                            sx={{ minWidth: 155 }}
+                        <Stack
+                            direction="row"
+                            sx={{ gap: 1, flexWrap: "wrap" }}
                         >
-                            <MenuItem value="size">
-                                {t("similar_images_sort_size")}
-                            </MenuItem>
-                            <MenuItem value="newest">
-                                {t("similar_images_sort_newest")}
-                            </MenuItem>
-                            <MenuItem value="count">
-                                {t("similar_images_sort_count")}
-                            </MenuItem>
-                        </TextField>
+                            <TextField
+                                select
+                                size="small"
+                                label={t("similar_images_format")}
+                                value={format}
+                                onChange={(event) =>
+                                    setFormat(event.target.value)
+                                }
+                                sx={{ minWidth: 160 }}
+                            >
+                                <MenuItem value="all">
+                                    {t("similar_images_all_formats")}
+                                </MenuItem>
+                                <MenuItem value="same">
+                                    {t("similar_images_same_format")}
+                                </MenuItem>
+                                {result!.formats.map((ext) => (
+                                    <MenuItem key={ext} value={"ext:" + ext}>
+                                        {ext === "jpg"
+                                            ? "JPEG"
+                                            : ext.toUpperCase()}
+                                    </MenuItem>
+                                ))}
+                            </TextField>
+                            <TextField
+                                select
+                                size="small"
+                                label={t("similar_images_keep_first")}
+                                value={keeper}
+                                onChange={(event) =>
+                                    setKeeper(
+                                        event.target
+                                            .value as SimilarImagesKeeper,
+                                    )
+                                }
+                                sx={{ minWidth: 180 }}
+                            >
+                                <MenuItem value="favorite">
+                                    {t("similar_images_keep_favorite")}
+                                </MenuItem>
+                                <MenuItem value="size">
+                                    {t("similar_images_keep_size")}
+                                </MenuItem>
+                                <MenuItem value="metadata">
+                                    {t("similar_images_keep_metadata")}
+                                </MenuItem>
+                            </TextField>
+                            <TextField
+                                select
+                                size="small"
+                                label={t("sort_by")}
+                                value={sort}
+                                onChange={(event) =>
+                                    setSort(
+                                        event.target.value as SimilarImagesSort,
+                                    )
+                                }
+                                sx={{ minWidth: 155 }}
+                            >
+                                <MenuItem value="size">
+                                    {t("similar_images_sort_size")}
+                                </MenuItem>
+                                <MenuItem value="newest">
+                                    {t("similar_images_sort_newest")}
+                                </MenuItem>
+                                <MenuItem value="count">
+                                    {t("similar_images_sort_count")}
+                                </MenuItem>
+                            </TextField>
+                        </Stack>
                     </Stack>
                     {groups.length === 0 ? (
                         <CenteredFill>
@@ -436,15 +510,7 @@ export const SimilarImagesView: React.FC<
                                             stale,
                                         }}
                                         onOpen={openViewer}
-                                        onToggle={(group, id) =>
-                                            setSelected((previous) =>
-                                                toggleSimilarImageSelection(
-                                                    previous,
-                                                    group,
-                                                    id,
-                                                ),
-                                            )
-                                        }
+                                        onToggle={toggle}
                                     />
                                 )}
                             </Autosizer>
@@ -476,13 +542,13 @@ export const SimilarImagesView: React.FC<
                         <Stack direction="row" sx={{ gap: 1 }}>
                             <Button
                                 disabled={stale || !groups.length}
-                                onClick={selectSuggested}
+                                onClick={() => resetSelection(true)}
                             >
                                 {t("similar_images_select_suggested")}
                             </Button>
                             <Button
                                 disabled={stale || !summary.count}
-                                onClick={deselect}
+                                onClick={() => resetSelection(false)}
                             >
                                 {t("deselect_all")}
                             </Button>
@@ -640,6 +706,7 @@ const SimilarImageTile: React.FC<{
     onOpen: () => void;
 }> = ({ item, checked, disabled, onToggle, onOpen }) => {
     const name = fileFileName(item.file);
+    const photoDate = recordedPhotoDate(item.file);
     return (
         <Box
             sx={{
@@ -662,6 +729,11 @@ const SimilarImageTile: React.FC<{
                         {item.isFavorite && (
                             <Typography variant="small">
                                 ★ {t("favorite")}
+                            </Typography>
+                        )}
+                        {photoDate && (
+                            <Typography variant="small" noWrap>
+                                {photoDate.toLocaleDateString()}
                             </Typography>
                         )}
                         <Typography variant="small" noWrap>

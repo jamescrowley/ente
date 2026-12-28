@@ -1,11 +1,19 @@
 import { ensureLocalUser } from "ente-accounts/services/user";
+import { lowercaseExtension } from "ente-base/file-name";
 import type {
     SimilarImagesCandidate,
     SimilarImagesTier,
 } from "ente-base/types/ipc";
 import type { Collection } from "ente-media/collection";
 import type { EnteFile } from "ente-media/file";
-import { fileCreationTime, fileFileName } from "ente-media/file-metadata";
+import {
+    fileCameraMake,
+    fileCameraModel,
+    fileCreationPhotoDate,
+    fileCreationTime,
+    fileFileName,
+    fileLocation,
+} from "ente-media/file-metadata";
 import { FileType } from "ente-media/file-type";
 import {
     isHiddenCollection,
@@ -35,7 +43,10 @@ export interface SimilarImageGroup {
 
 export type SimilarImagesSort = "size" | "newest" | "count";
 
+export type SimilarImagesKeeper = "favorite" | "size" | "metadata";
+
 export interface SimilarImagesResult {
+    formats: string[];
     groups: SimilarImageGroup[];
     eligible: number;
     checked: number;
@@ -109,9 +120,16 @@ export const similarImagesSnapshot = (
     return byFile;
 };
 
+// Use the original filename so a display-name edit cannot change the format.
+const imageFormat = (file: EnteFile) => {
+    const ext = lowercaseExtension(file.metadata.title);
+    return ext === "jpeg" ? "jpg" : ext;
+};
+
 export const findSimilarImages = async (
     onProgress: (progress: SimilarImagesProgress) => void,
     signal: AbortSignal,
+    format = "all",
 ): Promise<SimilarImagesResult> => {
     const userID = ensureLocalUser().id;
     const [collections, files, trashIDs] = await Promise.all([
@@ -121,13 +139,23 @@ export const findSimilarImages = async (
     ]);
     signal.throwIfAborted();
     const byFile = similarImagesSnapshot(userID, collections, files, trashIDs);
-    const candidates: SimilarImagesCandidate[] = Array.from(
-        byFile.values(),
-        ({ file }) => ({
+    const formats = new Set<string>();
+    const candidates: SimilarImagesCandidate[] = [];
+    for (const { file } of byFile.values()) {
+        const ext = imageFormat(file);
+        if (ext) formats.add(ext);
+        if (
+            format !== "all" &&
+            (!ext || (format !== "same" && format !== "ext:" + ext))
+        )
+            continue;
+        candidates.push({
             fileId: file.id,
             createdAtMicros: fileCreationTime(file),
-        }),
-    ).sort((a, b) => b.fileId - a.fileId);
+            ...(format === "same" ? { partition: ext } : {}),
+        });
+    }
+    candidates.sort((a, b) => b.fileId - a.fileId);
     const result = await scanSimilarImages(candidates, onProgress, signal);
     signal.throwIfAborted();
     const groups = result.groups.map(({ fileIds, tier, furthestDistance }) => {
@@ -145,6 +173,7 @@ export const findSimilarImages = async (
         };
     });
     return {
+        formats: [...formats].sort(),
         groups,
         eligible: candidates.length,
         checked: result.checked,
@@ -152,14 +181,44 @@ export const findSimilarImages = async (
     };
 };
 
+// creationTime alone can come from the filename or filesystem.
+export const recordedPhotoDate = (file: EnteFile) => {
+    const data = file.pubMagicMetadata?.data;
+    if (!data?.dateTime && data?.editedTime === undefined) return undefined;
+    const date = fileCreationPhotoDate(file);
+    return Number.isFinite(date.getTime()) ? date : undefined;
+};
+
+const metadataRank = (file: EnteFile) => {
+    if (recordedPhotoDate(file)) return 2;
+    return fileCameraMake(file) || fileCameraModel(file) || fileLocation(file)
+        ? 1
+        : 0;
+};
+
 export const compareSimilarImageItems = (
     a: SimilarImageItem,
     b: SimilarImageItem,
+    keeper: SimilarImagesKeeper = "favorite",
 ) =>
-    Number(b.isFavorite) - Number(a.isFavorite) ||
+    (keeper === "metadata" ? metadataRank(b.file) - metadataRank(a.file) : 0) ||
+    (keeper === "size" ? 0 : Number(b.isFavorite) - Number(a.isFavorite)) ||
     (b.size ?? 0) - (a.size ?? 0) ||
     fileFileName(a.file).localeCompare(fileFileName(b.file)) ||
     a.file.id - b.file.id;
+
+export const orderSimilarImageItems = (
+    groups: SimilarImageGroup[],
+    keeper: SimilarImagesKeeper,
+) =>
+    keeper === "favorite"
+        ? groups
+        : groups.map((group) => ({
+              ...group,
+              items: [...group.items].sort((a, b) =>
+                  compareSimilarImageItems(a, b, keeper),
+              ),
+          }));
 
 export const sortSimilarImageGroups = (
     groups: SimilarImageGroup[],
@@ -175,17 +234,22 @@ export const sortSimilarImageGroups = (
         return difference || b.newest - a.newest || a.id - b.id;
     });
 
-export const suggestedSimilarImageSelection = (groups: SimilarImageGroup[]) =>
+export const suggestedSimilarImageSelection = (
+    groups: SimilarImageGroup[],
+    overrides: ReadonlyMap<number, Set<number>> = new Map(),
+) =>
     new Set(
-        groups.flatMap(({ items }) =>
-            items
-                .slice(1)
-                .filter(
-                    (item) =>
-                        !item.isFavorite &&
-                        item.trashSourceCollectionID !== undefined,
-                )
-                .map(({ file }) => file.id),
+        groups.flatMap(({ id, items }) =>
+            overrides.has(id)
+                ? [...overrides.get(id)!]
+                : items
+                      .slice(1)
+                      .filter(
+                          (item) =>
+                              !item.isFavorite &&
+                              item.trashSourceCollectionID !== undefined,
+                      )
+                      .map(({ file }) => file.id),
         ),
     );
 

@@ -104,3 +104,19 @@ test("synced cgroup faces use shared person conflict and rejection rules", () =>
         [15, ["alan"]], [16, ["alan"]],
     ]));
 });
+
+test("format partitions separate identical copies before choosing seeds", () =>
+    withScratch(async (root) => {
+        const index = new SimilarImagesIndex(root);
+        try {
+            const ids = [1, 2, 3, 4, 5];
+            index.add(ids.map(fileId => ({ fileId, embedding: embedding(0, 1) })));
+            const groups = await index.finish(ids.map(fileId => ({
+                fileId, createdAtMicros: fileId, people: [],
+                partition: fileId === 5 ? "gif" : fileId % 2 ? "jpg" : "png",
+            })), 0.04, false);
+            assert.deepEqual(groups.map(group => group.fileIds), [[1, 3], [2, 4]]);
+        } finally {
+            index.close();
+        }
+    }));
