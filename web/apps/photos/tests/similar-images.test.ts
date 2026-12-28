@@ -5,6 +5,8 @@ import { FileType } from "ente-media/file-type";
 import { expect, test, vi } from "vitest";
 import {
     findSimilarImages,
+    orderSimilarImageItems,
+    recordedPhotoDate,
     similarImageSelectionSummary,
     similarImagesSnapshot,
     sortSimilarImageGroups,
@@ -174,4 +176,76 @@ test("unselecting an item allows selecting a different member while retaining on
         new Set([1]),
     );
     expect(original).toEqual(new Set([2]));
+});
+
+test("format matching partitions original extensions and JPEG includes JPG", async () => {
+    const names = ["photo.JPEG", "copy.jpg", "copy.png", "noExtension"];
+    savedCollections.mockResolvedValue(collections);
+    savedFiles.mockResolvedValue(
+        names.map((title, i) => {
+            const entry = file(i + 1, 1);
+            entry.metadata.title = title;
+            return entry;
+        }),
+    );
+    savedTrash.mockResolvedValue(new Set());
+    scan.mockResolvedValue({ groups: [], checked: 0, stale: false });
+    const run = (format: string) =>
+        findSimilarImages(vi.fn(), new AbortController().signal, format);
+    const same = await run("same");
+    expect(same.formats).toEqual(["jpg", "png"]);
+    expect(same.eligible).toBe(3);
+    expect(scan).toHaveBeenLastCalledWith(
+        [
+            { fileId: 3, createdAtMicros: 3000, partition: "png" },
+            { fileId: 2, createdAtMicros: 2000, partition: "jpg" },
+            { fileId: 1, createdAtMicros: 1000, partition: "jpg" },
+        ],
+        expect.any(Function),
+        expect.any(AbortSignal),
+    );
+    expect((await run("ext:jpg")).eligible).toBe(2);
+    expect((await run("all")).eligible).toBe(4);
+});
+
+test("prefer a recorded date over a larger fallback timestamp, keeping favorites and manual choices", () => {
+    const larger = file(1, 1, 500);
+    const dated = file(2, 1, 100);
+    dated.pubMagicMetadata = {
+        data: { dateTime: "2012-12-27T09:16:09" },
+    } as EnteFile["pubMagicMetadata"];
+    const camera = file(3, 1, 200);
+    camera.pubMagicMetadata = {
+        data: { cameraModel: "Camera" },
+    } as EnteFile["pubMagicMetadata"];
+    const items = [
+        ...similarImagesSnapshot(
+            1,
+            collections,
+            [larger, dated, camera, file(4, 3)],
+            new Set(),
+        ).values(),
+    ];
+    const group = {
+        id: 1,
+        items,
+        tier: "close",
+        furthestDistance: 0,
+        totalSize: 900,
+        newest: 4000,
+    } satisfies SimilarImageGroup;
+    expect(recordedPhotoDate(larger)).toBeUndefined();
+    expect(recordedPhotoDate(dated)?.getFullYear()).toBe(2012);
+    const ordered = orderSimilarImageItems([group], "metadata");
+    expect(ordered[0]!.items.map(({ file }) => file.id)).toEqual([2, 3, 4, 1]);
+    expect(suggestedSimilarImageSelection(ordered)).toEqual(new Set([1, 3]));
+    expect(
+        suggestedSimilarImageSelection(
+            ordered,
+            new Map([[group.id, new Set([2])]]),
+        ),
+    ).toEqual(new Set([2]));
+    expect(orderSimilarImageItems([group], "size")[0]!.items[0]!.file.id).toBe(
+        1,
+    );
 });

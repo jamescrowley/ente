@@ -162,6 +162,7 @@ export interface ElectronMLWorker {
 }
 
 export interface SimilarImagesCandidate {
+    partition?: string;
     fileId: number;
     createdAtMicros: number;
 }
