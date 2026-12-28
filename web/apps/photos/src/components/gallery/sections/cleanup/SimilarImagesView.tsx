@@ -565,7 +565,7 @@ export const SimilarImagesView: React.FC<
                                 <Tab
                                     key={value}
                                     value={value}
-                                    label={`${tierLabel(value)} (${visibleGroups.filter((group) => group.tier === value && (!reviewOnly || group.reviewReasons.length)).length})`}
+                                    label={`${tierLabel(value)} (${t("similar_images_groups", { count: visibleGroups.filter((group) => group.tier === value && (!reviewOnly || group.reviewReasons.length)).length })})`}
                                 />
                             ))}
                         </Tabs>
@@ -669,7 +669,7 @@ export const SimilarImagesView: React.FC<
                                         }
                                     />
                                 }
-                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
+                                label={`${t("similar_images_review")} (${t("similar_images_groups", { count: visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length })})`}
                             />
                         </Stack>
                     </Stack>
@@ -716,6 +716,9 @@ export const SimilarImagesView: React.FC<
                                 {t("similar_images_selection", {
                                     count: summary.count,
                                     size: formattedByteSize(summary.size),
+                                    groups: t("similar_images_groups", {
+                                        count: summary.groupCount,
+                                    }),
                                 })}
                             </Typography>
                             <Typography

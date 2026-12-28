@@ -55,7 +55,8 @@ type ReviewReason =
     | "edited_date"
     | "offset"
     | "camera"
-    | "people";
+    | "people"
+    | "bracket";
 
 export const namedPeopleByFile = (
     people: Pick<Person, "id" | "name" | "fileIDs">[],
@@ -406,6 +407,30 @@ export const formatPhotoTimeSpan = (ms: number, locale: string) => {
     }).format(ms / scale);
 };
 
+// Camera brackets can share a timestamp and exposure across distinct RAW files.
+const hasRawSequence = (items: SimilarImageItem[]) => {
+    const frames = new Map<string, string>();
+    for (const { file } of items) {
+        const { title, creationTime, hash } = file.metadata;
+        if (!hash || !creationTime) continue;
+        const match =
+            /^(.*?)(\d+)\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw)$/i.exec(
+                title,
+            );
+        if (!match) continue;
+        const [, prefix, digits, ext] = match;
+        const number = Number(digits);
+        if (!Number.isSafeInteger(number)) continue;
+        const key = `${creationTime}:${ext!.toLowerCase()}:${prefix!.toLowerCase()}:`;
+        for (const neighbor of [number - 1, number + 1]) {
+            const other = frames.get(`${key}${neighbor}`);
+            if (other && other !== hash) return true;
+        }
+        frames.set(`${key}${number}`, hash);
+    }
+    return false;
+};
+
 export const reviewDetails = (
     items: SimilarImageItem[],
     namedPeople: ReadonlyMap<number, string[]>,
@@ -431,6 +456,7 @@ export const reviewDetails = (
         .filter((location) => location !== undefined);
     const firstLocation = locations[0];
     const reasons = new Set<ReviewReason>();
+    if (hasRawSequence(items)) reasons.add("bracket");
     const dates = new Set(
         retained.map((file) => recordedPhotoDate(file)?.getTime()),
     );
@@ -596,13 +622,16 @@ export const similarImageSelectionSummary = (
 ) => {
     let count = 0;
     let size = 0;
+    let groupCount = 0;
     for (const { items } of groups) {
+        const before = count;
         for (const item of items) {
             if (selected.has(item.file.id)) {
                 count++;
                 size += item.size ?? 0;
             }
         }
+        if (count > before) groupCount++;
     }
-    return { count, size };
+    return { count, size, groupCount };
 };
