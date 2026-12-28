@@ -9,15 +9,18 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
     reviewDetails,
+    reviewFilters,
     sameReviewLibrary,
     similarImageSelectionSummary,
     sortSimilarImageGroups,
     suggestedSimilarImageSelection,
     toggleSimilarImageSelection,
+    type ReviewFilter,
     type SimilarImageGroup,
     type SimilarImageItem,
     type SimilarImagesKeeper,
@@ -69,6 +72,13 @@ import Autosizer from "react-virtualized-auto-sizer";
 import { VariableSizeList, type ListChildComponentProps } from "react-window";
 import type { GallerySectionProps } from "../types";
 
+const reviewFilterLabel = (filter: ReviewFilter) => {
+    if (filter === "all" || filter === "review" || filter === "unflagged")
+        return t(`similar_images_filter_${filter}`);
+    if (filter === "conflict") return t("similar_images_trash_dates");
+    return t(`similar_images_review_${filter}`);
+};
+
 const tiers = ["close", "similar", "related"] as const;
 const tierLabel = (tier: SimilarImagesTier) => {
     switch (tier) {
@@ -108,10 +118,10 @@ export const SimilarImagesView: React.FC<
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
     const [sameFilename, setSameFilename] = useState(false);
-    const [reviewOnly, setReviewOnly] = useState(false);
+    const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState("all");
-    const [keeper, setKeeper] = useState<SimilarImagesKeeper>("favorite");
+    const [keeper, setKeeper] = useState<SimilarImagesKeeper>("best");
     const [overrides, setOverrides] = useState(new Map<number, Set<number>>());
     const [viewer, setViewer] = useState<{
         files: EnteFile[];
@@ -244,12 +254,30 @@ export const SimilarImagesView: React.FC<
                 visibleGroups.filter(
                     (group) =>
                         group.tier === tier &&
-                        (!reviewOnly || group.reviewReasons.length),
+                        matchesReviewFilter(group, reviewFilter),
                 ),
                 sort,
             ),
-        [visibleGroups, tier, sort, reviewOnly],
+        [visibleGroups, tier, sort, reviewFilter],
     );
+    const counts = useMemo(() => {
+        const byTier = new Map<SimilarImagesTier, Map<ReviewFilter, number>>();
+        for (const level of tiers) byTier.set(level, new Map());
+        for (const group of visibleGroups) {
+            const counts = byTier.get(group.tier)!;
+            const reasons = group.reviewReasons;
+            const filters: ReviewFilter[] = reasons.length
+                ? ["all", "review", ...reasons]
+                : ["all", "unflagged"];
+            for (const filter of filters)
+                counts.set(filter, (counts.get(filter) ?? 0) + 1);
+        }
+        return byTier;
+    }, [visibleGroups]);
+    const groupCount = (level: SimilarImagesTier, filter: ReviewFilter) =>
+        t("similar_images_groups", {
+            count: counts.get(level)?.get(filter) ?? 0,
+        });
     const selected = useMemo(
         () => suggestedSimilarImageSelection(groups, overrides),
         [groups, overrides],
@@ -565,7 +593,7 @@ export const SimilarImagesView: React.FC<
                                 <Tab
                                     key={value}
                                     value={value}
-                                    label={`${tierLabel(value)} (${visibleGroups.filter((group) => group.tier === value && (!reviewOnly || group.reviewReasons.length)).length})`}
+                                    label={`${tierLabel(value)} (${groupCount(value, reviewFilter)})`}
                                 />
                             ))}
                         </Tabs>
@@ -659,18 +687,25 @@ export const SimilarImagesView: React.FC<
                                 }
                                 label={t("similar_images_same_filename")}
                             />
-                            <FormControlLabel
-                                sx={{ m: 0 }}
-                                control={
-                                    <Checkbox
-                                        checked={reviewOnly}
-                                        onChange={(_, checked) =>
-                                            setReviewOnly(checked)
-                                        }
-                                    />
+                            <TextField
+                                select
+                                size="small"
+                                label={t("similar_images_review_status")}
+                                value={reviewFilter}
+                                onChange={(event) =>
+                                    setReviewFilter(
+                                        event.target.value as ReviewFilter,
+                                    )
                                 }
-                                label={`${t("similar_images_review")} (${visibleGroups.filter((group) => group.tier === tier && group.reviewReasons.length).length})`}
-                            />
+                                sx={{ minWidth: 245 }}
+                            >
+                                {reviewFilters.map((value) => (
+                                    <MenuItem key={value} value={value}>
+                                        {reviewFilterLabel(value)} (
+                                        {groupCount(tier, value)})
+                                    </MenuItem>
+                                ))}
+                            </TextField>
                         </Stack>
                     </Stack>
                     {groups.length === 0 ? (
@@ -716,6 +751,9 @@ export const SimilarImagesView: React.FC<
                                 {t("similar_images_selection", {
                                     count: summary.count,
                                     size: formattedByteSize(summary.size),
+                                    groups: t("similar_images_groups", {
+                                        count: summary.groupCount,
+                                    }),
                                 })}
                             </Typography>
                             <Typography

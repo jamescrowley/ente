@@ -10,6 +10,7 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
@@ -164,13 +165,13 @@ test("scan passes eligible unique candidates and uses returned tiers, actual siz
             result.groups.filter(({ tier }) => tier === "close"),
             selected,
         ),
-    ).toEqual({ count: 1, size: 300 });
+    ).toEqual({ count: 1, size: 300, groupCount: 1 });
     expect(
         similarImageSelectionSummary(
             result.groups.filter(({ tier }) => tier === "similar"),
             selected,
         ),
-    ).toEqual({ count: 0, size: 0 });
+    ).toEqual({ count: 0, size: 0, groupCount: 0 });
     expect(toggleSimilarImageSelection(selected, result.groups[0]!, 1)).toEqual(
         selected,
     );
@@ -644,4 +645,48 @@ test("named person assignments are compared by identity and manual choices can c
     expect(
         reviewDetails(group.items, people, new Set([1])).reviewReasons,
     ).toEqual([]);
+});
+
+test("same-time consecutive RAW frames with distinct hashes need review regardless of order", () => {
+    const frames = [2221, 2223, 2222].map((number, index) => {
+        const entry = file(index + 1, 1);
+        entry.metadata.title = `DSC0${number}.ARW`;
+        entry.metadata.creationTime = 1745121558000000;
+        entry.metadata.hash = String(number);
+        return entry;
+    });
+    const group = rank(frames);
+    expect(group.reviewReasons).toEqual(["bracket"]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    expect(similarImageSelectionSummary([group], new Set([2, 3]))).toEqual({
+        count: 2,
+        size: 200,
+        groupCount: 1,
+    });
+    expect(rank(frames.slice(0, 2)).reviewReasons).toEqual([]);
+    const [first, , next] = frames;
+    next!.metadata.hash = first!.metadata.hash;
+    expect(rank([first!, next!]).reviewReasons).toEqual([]);
+    next!.metadata.hash = "different";
+    next!.metadata.creationTime++;
+    expect(rank([first!, next!]).reviewReasons).toEqual([]);
+    next!.metadata.creationTime = first!.metadata.creationTime;
+    next!.metadata.title = "DSC02222.jpg";
+    expect(rank([first!, next!]).reviewReasons).toEqual([]);
+});
+
+test("review filters include every matching warning and separate unflagged groups", () => {
+    const clean = rank([file(1, 1), file(2, 1)]);
+    const flagged: SimilarImageGroup = {
+        ...clean,
+        reviewReasons: ["bracket", "conflict"],
+    };
+    expect(matchesReviewFilter(clean, "unflagged")).toBe(true);
+    expect(matchesReviewFilter(clean, "review")).toBe(false);
+    expect(matchesReviewFilter(flagged, "unflagged")).toBe(false);
+    expect(matchesReviewFilter(flagged, "review")).toBe(true);
+    expect(matchesReviewFilter(flagged, "bracket")).toBe(true);
+    expect(matchesReviewFilter(flagged, "conflict")).toBe(true);
+    expect(matchesReviewFilter(flagged, "location")).toBe(false);
+    expect(matchesReviewFilter(flagged, "all")).toBe(true);
 });
