@@ -361,6 +361,42 @@ test("favorites take priority, then resolution, with conflicting metadata flagge
     expect(rank([small, large, file(3, 3)]).items[0]!.file.id).toBe(3);
 });
 
+test("standalone DCIM captions do not block selection, even after renaming", () => {
+    const keeper = file(1, 1, 500);
+    const copy = file(2, 1);
+    keeper.metadata.title = "G0150611.JPG";
+    copy.metadata.title = "G0150611.jpg";
+    keeper.pubMagicMetadata = {
+        data: { caption: "DCIM\\100GOPRO\\G0150611.JPG" },
+    } as EnteFile["pubMagicMetadata"];
+    const original = "C:\\DCIM\\100GOPRO\\G0150611.GPR";
+    copy.pubMagicMetadata = {
+        data: { caption: original },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([keeper, copy]);
+    expect(group.reviewReasons).toEqual([]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set([copy.id]));
+    expect(copy.pubMagicMetadata!.data.caption).toBe(original);
+    expect(
+        reviewDetails(group.items, new Map(), new Set([keeper.id]))
+            .reviewReasons,
+    ).toEqual([]);
+
+    for (const caption of [
+        `First dive: ${original}`,
+        `${original} — First dive`,
+        "Trip/G0150611.jpg",
+    ]) {
+        copy.pubMagicMetadata!.data.caption = caption;
+        expect(rank([keeper, copy]).reviewReasons).toEqual(["caption"]);
+    }
+    copy.pubMagicMetadata!.data.caption = original;
+    copy.metadata.title = "G0150611-2.jpg";
+    expect(rank([keeper, copy]).reviewReasons).toEqual([]);
+    copy.pubMagicMetadata!.data.caption = "DCIM/100GOPRO/G0150612.JPG";
+    expect(rank([keeper, copy]).reviewReasons).toEqual([]);
+});
+
 test("a single location needs review only when the located copy would be removed", () => {
     const copies = [1306791, 1119126, 885113, 885067].map((size, i) =>
         file(i + 1, 1, size),

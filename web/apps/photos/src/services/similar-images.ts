@@ -528,6 +528,13 @@ const sameLocation = (a: Location, b: Location) => {
     return Math.hypot(north, east) * radians * 6371000 <= 1;
 };
 
+// Some cameras save the original JPEG or RAW path as the image description.
+// Match only a complete DCIM path, even if the file was renamed after export.
+const isCameraPathCaption = (caption: string) =>
+    /^(?:[a-z]:)?[\\/]?dcim[\\/]\d{3}[a-z0-9_]{5}[\\/][a-z0-9_]{8}\.[a-z0-9]{3,4}$/i.test(
+        caption,
+    );
+
 export const reviewDetails = (
     items: SimilarImageItem[],
     namedPeople: ReadonlyMap<number, string[]>,
@@ -577,6 +584,7 @@ export const reviewDetails = (
         const caption = data?.caption?.trim();
         if (
             caption &&
+            !isCameraPathCaption(caption) &&
             !retained.some(
                 (other) =>
                     other.pubMagicMetadata?.data.caption?.trim() === caption,
