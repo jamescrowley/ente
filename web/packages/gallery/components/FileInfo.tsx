@@ -685,6 +685,7 @@ const FileInfoSidebar = styled(
         }),
         backgroundColor: theme.vars.palette.background.paper,
         backgroundImage: "none",
+        userSelect: "text",
         boxShadow: "none",
         border: 0,
         letterSpacing: 0,
@@ -946,7 +947,8 @@ const Caption: React.FC<CaptionProps> = ({
                 onChange={handleChange("caption")}
                 error={!!errors.caption}
                 helperText={errors.caption}
-                disabled={!allowEdits || isSaving}
+                slotProps={{ input: { readOnly: !allowEdits } }}
+                disabled={isSaving}
             />
             {values.caption != caption && (
                 <Stack direction="row" sx={{ justifyContent: "flex-end" }}>
@@ -989,7 +991,7 @@ const CaptionForm = styled("form")(({ theme }) => ({
         "&:hover:not(.Mui-disabled, .Mui-error)::before": { borderBottom: 0 },
         "&.Mui-disabled": { backgroundColor: "transparent" },
     },
-    "& textarea.Mui-disabled": {
+    "& textarea.Mui-disabled, & textarea:read-only": {
         WebkitTextFillColor: theme.vars.palette.text.muted,
     },
 }));
