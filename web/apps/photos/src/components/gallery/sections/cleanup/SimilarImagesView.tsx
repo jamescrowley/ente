@@ -81,6 +81,18 @@ const reviewFilterLabel = (filter: ReviewFilter) => {
     return t(`similar_images_review_${filter}`);
 };
 
+const peopleWarning = (
+    missingPeople: NonNullable<SimilarImageGroup["missingPeople"]>,
+) =>
+    missingPeople
+        .map(({ fileName, names }) =>
+            t("similar_images_review_people_detail", {
+                names: names.join(", "),
+                fileName,
+            }),
+        )
+        .join(" · ");
+
 const tiers = ["close", "similar", "related"] as const;
 const tierLabel = (tier: SimilarImagesTier) => {
     switch (tier) {
@@ -320,16 +332,13 @@ export const SimilarImagesView: React.FC<
             return;
         }
         const shared = plan.sharedAlbums.size > 0;
-        const risks = new Set(
-            plan.replacements.flatMap(
-                ({ retained, removed }) =>
-                    reviewDetails(
-                        [...retained, ...removed],
-                        namedPeople,
-                        selected,
-                    ).reviewReasons,
-            ),
+        const reviews = plan.replacements.map(({ retained, removed }) =>
+            reviewDetails([...retained, ...removed], namedPeople, selected),
         );
+        const risks = new Set(
+            reviews.flatMap((review) => review.reviewReasons),
+        );
+        const missingPeople = reviews.flatMap((review) => review.missingPeople);
         showMiniDialog({
             kind: "warning",
             nonReplaceable: true,
@@ -356,6 +365,18 @@ export const SimilarImagesView: React.FC<
                                         : t(`similar_images_review_${reason}`),
                                 )
                                 .join(" · ")}
+                        </Typography>
+                    )}
+                    {missingPeople.length > 0 && (
+                        <Typography
+                            color="warning.main"
+                            sx={{
+                                overflowWrap: "anywhere",
+                                maxHeight: 120,
+                                overflowY: "auto",
+                            }}
+                        >
+                            {peopleWarning(missingPeople)}
                         </Typography>
                     )}
                     {shared && (
@@ -887,6 +908,8 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
     const group = data.groups[index]!;
     const labels = group.reviewReasons
         ?.map((reason) => {
+            if (reason === "people" && group.missingPeople?.length)
+                return peopleWarning(group.missingPeople);
             if (reason === "offset" && group.missingOffset)
                 return t("similar_images_review_missing_offset");
             if (reason === "conflict" && group.dateSpanMs)
@@ -943,6 +966,11 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                     <SimilarImageTile
                         key={item.file.id}
                         item={item}
+                        missingPeople={
+                            group.missingPeople?.find(
+                                ({ fileID }) => fileID === item.file.id,
+                            )?.names
+                        }
                         checked={data.selected.has(item.file.id)}
                         disabled={
                             data.stale ||
@@ -966,14 +994,28 @@ const PreviewTile = styled(BaseTileButton)({
 
 const SimilarImageTile: React.FC<{
     item: SimilarImageItem;
+    missingPeople?: string[];
     checked: boolean;
     disabled: boolean;
     onToggle: () => void;
     onOpen: () => void;
-}> = ({ item, checked, disabled, onToggle, onOpen }) => {
+}> = ({ item, missingPeople, checked, disabled, onToggle, onOpen }) => {
     const name = fileFileName(item.file);
     const photoDate = recordedPhotoDate(item.file);
     const offset = item.file.pubMagicMetadata?.data.offsetTime;
+    const details = [name];
+    if (photoDate) {
+        const zone = offset
+            ? `UTC${offset === "Z" ? "+00:00" : offset}`
+            : t("similar_images_no_offset");
+        details.push(`${photoDate.toLocaleString()} · ${zone}`);
+    }
+    if (missingPeople?.length)
+        details.push(
+            t("similar_images_review_people") +
+                " · " +
+                missingPeople.join(", "),
+        );
     return (
         <Box
             sx={{
@@ -984,11 +1026,7 @@ const SimilarImageTile: React.FC<{
                 outline: checked ? "2px solid" : undefined,
                 outlineColor: "accent.main",
             }}
-            title={
-                photoDate
-                    ? `${name}\n${photoDate.toLocaleString()} · ${offset ? `UTC${offset === "Z" ? "+00:00" : offset}` : t("similar_images_no_offset")}`
-                    : name
-            }
+            title={details.join("\n")}
         >
             <ItemCard
                 TileComponent={PreviewTile}

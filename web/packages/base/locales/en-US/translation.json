@@ -889,6 +889,7 @@
     "similar_images_no_offset": "No saved UTC offset",
     "similar_images_review_camera": "Camera details differ",
     "similar_images_review_people": "People differ",
+    "similar_images_review_people_detail": "{{names}} on {{fileName}}",
     "similar_images_trash_metadata": "Check these differences before removing the selected copies.",
     "similar_images_trash_dates": "Dates differ",
     "similar_images_review_caption": "Caption differs",

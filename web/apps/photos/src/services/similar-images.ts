@@ -46,6 +46,13 @@ export interface SimilarImageGroup {
     missingOffset?: boolean;
     dateSpanMs?: number;
     locatedCount?: number;
+    missingPeople?: MissingPeople[];
+}
+
+interface MissingPeople {
+    fileID: number;
+    fileName: string;
+    names: string[];
 }
 
 export const reviewReasons = [
@@ -83,15 +90,19 @@ export const matchesReviewFilter = (
     filter: ReviewFilter,
 ) => applicableReviewFilters(group).includes(filter);
 
+type NamedPeopleByFile = ReadonlyMap<number, { id: string; name: string }[]>;
+
 export const namedPeopleByFile = (
     people: Pick<Person, "id" | "name" | "fileIDs">[],
 ) => {
-    const byFile = new Map<number, string[]>();
+    const byFile = new Map<number, { id: string; name: string }[]>();
     for (const person of people) {
-        if (!person.name?.trim()) continue;
+        const name = person.name?.trim();
+        if (!name) continue;
+        const assignment = { id: person.id, name };
         for (const id of person.fileIDs) {
             const assignments = byFile.get(id) ?? [];
-            assignments.push(person.id);
+            assignments.push(assignment);
             byFile.set(id, assignments);
         }
     }
@@ -537,7 +548,7 @@ const isCameraPathCaption = (caption: string) =>
 
 export const reviewDetails = (
     items: SimilarImageItem[],
-    namedPeople: ReadonlyMap<number, string[]>,
+    namedPeople: NamedPeopleByFile,
     selected?: Set<number>,
 ) => {
     const retained: EnteFile[] = [];
@@ -571,9 +582,12 @@ export const reviewDetails = (
             .map(({ file }) => file.pubMagicMetadata?.data.offsetTime)
             .filter(Boolean),
     );
-    const people = new Set(
-        retained.flatMap((file) => namedPeople.get(file.id) ?? []),
+    const retainedPeople = new Set(
+        retained.flatMap((file) =>
+            (namedPeople.get(file.id) ?? []).map(({ id }) => id),
+        ),
     );
+    const missingPeople: MissingPeople[] = [];
     for (const file of removed) {
         const date = recordedPhotoDate(file)?.getTime();
         if (date !== undefined && !dates.has(date))
@@ -639,8 +653,18 @@ export const reviewDetails = (
             )
                 reasons.add("live");
         }
-        if (namedPeople.get(file.id)?.some((id) => !people.has(id)))
+        const names = namedPeople
+            .get(file.id)
+            ?.filter(({ id }) => !retainedPeople.has(id))
+            .map(({ name }) => name);
+        if (names?.length) {
             reasons.add("people");
+            missingPeople.push({
+                fileID: file.id,
+                fileName: fileFileName(file),
+                names,
+            });
+        }
     }
     if (
         removedLocations.some(
@@ -654,6 +678,7 @@ export const reviewDetails = (
     return {
         locatedCount: retainedLocations.length + removedLocations.length,
         reviewReasons: [...reasons],
+        missingPeople,
         missingOffset: reasons.has("offset") && offsets.size === 1,
         dateSpanMs: latest > earliest ? latest - earliest : undefined,
     };
@@ -662,7 +687,7 @@ export const reviewDetails = (
 export const orderSimilarImageItems = (
     groups: SimilarImageGroup[],
     keeper: SimilarImagesKeeper,
-    namedPeople: ReadonlyMap<number, string[]> = new Map(),
+    namedPeople: NamedPeopleByFile = new Map(),
 ) =>
     groups.map((group) => {
         const items =

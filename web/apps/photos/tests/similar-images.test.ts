@@ -288,7 +288,7 @@ test("same filename respects edited display names and the original format restri
     expect((await run("same")).eligible).toBe(0);
 });
 
-const rank = (files: EnteFile[], people = new Map<number, string[]>()) => {
+const rank = (files: EnteFile[], people = namedPeopleByFile([])) => {
     const items = [
         ...similarImagesSnapshot(1, collections, files, new Set()).values(),
     ];
@@ -751,15 +751,19 @@ test("named person assignments are compared by identity and manual choices can c
         { id: "a", name: "Sam", fileIDs: [1, 2] },
         { id: "b", name: "Sam", fileIDs: [2, 3] },
         { id: "c", name: undefined, fileIDs: [2] },
+        { id: "d", name: " Alex ", fileIDs: [2] },
     ]);
     const group = rank([file(1, 1, 500), file(2, 1)], people);
     expect(group.reviewReasons).toEqual(["people"]);
+    expect(group.missingPeople).toEqual([
+        { fileID: 2, fileName: "Photo 2", names: ["Sam", "Alex"] },
+    ]);
     expect(
-        rank([file(1, 3, 500), file(2, 1), file(3, 3)], people).reviewReasons,
-    ).toEqual([]);
-    expect(
-        reviewDetails(group.items, people, new Set([1])).reviewReasons,
-    ).toEqual([]);
+        rank([file(1, 3, 500), file(2, 1), file(3, 3)], people).missingPeople,
+    ).toEqual([{ fileID: 2, fileName: "Photo 2", names: ["Alex"] }]);
+    const manual = reviewDetails(group.items, people, new Set([1]));
+    expect(manual.reviewReasons).toEqual([]);
+    expect(manual.missingPeople).toEqual([]);
 });
 
 test("Sony RAW frames 198 ms apart flag a bracket and date difference, with matching UTC offsets", () => {
