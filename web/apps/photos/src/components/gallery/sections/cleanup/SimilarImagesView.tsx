@@ -7,6 +7,8 @@ import {
     type SimilarImageRemovalResult,
 } from "@/services/similar-image-removal";
 import {
+    applicableReviewFilters,
+    defaultSimilarImagesFormat,
     findSimilarImages,
     formatPhotoTimeSpan,
     matchesReviewFilter,
@@ -120,7 +122,7 @@ export const SimilarImagesView: React.FC<
     const [sameFilename, setSameFilename] = useState(false);
     const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
     const [sort, setSort] = useState<SimilarImagesSort>("size");
-    const [format, setFormat] = useState("all");
+    const [format, setFormat] = useState(defaultSimilarImagesFormat);
     const [keeper, setKeeper] = useState<SimilarImagesKeeper>("best");
     const [overrides, setOverrides] = useState(new Map<number, Set<number>>());
     const [viewer, setViewer] = useState<{
@@ -265,11 +267,7 @@ export const SimilarImagesView: React.FC<
         for (const level of tiers) byTier.set(level, new Map());
         for (const group of visibleGroups) {
             const counts = byTier.get(group.tier)!;
-            const reasons = group.reviewReasons;
-            const filters: ReviewFilter[] = reasons.length
-                ? ["all", "review", ...reasons]
-                : ["all", "unflagged"];
-            for (const filter of filters)
+            for (const filter of applicableReviewFilters(group))
                 counts.set(filter, (counts.get(filter) ?? 0) + 1);
         }
         return byTier;
@@ -889,6 +887,8 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
     const group = data.groups[index]!;
     const labels = group.reviewReasons
         ?.map((reason) => {
+            if (reason === "offset" && group.missingOffset)
+                return t("similar_images_review_missing_offset");
             if (reason === "conflict" && group.dateSpanMs)
                 return t("similar_images_review_conflict", {
                     gap: formatPhotoTimeSpan(group.dateSpanMs, i18n.language),
@@ -973,6 +973,7 @@ const SimilarImageTile: React.FC<{
 }> = ({ item, checked, disabled, onToggle, onOpen }) => {
     const name = fileFileName(item.file);
     const photoDate = recordedPhotoDate(item.file);
+    const offset = item.file.pubMagicMetadata?.data.offsetTime;
     return (
         <Box
             sx={{
@@ -983,7 +984,11 @@ const SimilarImageTile: React.FC<{
                 outline: checked ? "2px solid" : undefined,
                 outlineColor: "accent.main",
             }}
-            title={name}
+            title={
+                photoDate
+                    ? `${name}\n${photoDate.toLocaleString()} · ${offset ? `UTC${offset === "Z" ? "+00:00" : offset}` : t("similar_images_no_offset")}`
+                    : name
+            }
         >
             <ItemCard
                 TileComponent={PreviewTile}
@@ -1000,6 +1005,7 @@ const SimilarImageTile: React.FC<{
                         {photoDate && (
                             <Typography variant="small" noWrap>
                                 {photoDate.toLocaleDateString()}
+                                {offset && ` · ${offset}`}
                             </Typography>
                         )}
                         <Typography variant="small" noWrap>

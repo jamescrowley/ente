@@ -1,9 +1,11 @@
 import { ensureLocalUser } from "ente-accounts/services/user";
 import { lowercaseExtension } from "ente-base/file-name";
+import type { Location } from "ente-base/types";
 import type {
     SimilarImagesCandidate,
     SimilarImagesTier,
 } from "ente-base/types/ipc";
+import { iosExportUTCMilliseconds } from "ente-gallery/services/upload/date";
 import type { Collection } from "ente-media/collection";
 import type { EnteFile } from "ente-media/file";
 import {
@@ -41,6 +43,7 @@ export interface SimilarImageGroup {
     totalSize: number;
     newest: number;
     reviewReasons?: ReviewReason[];
+    missingOffset?: boolean;
     dateSpanMs?: number;
     locatedCount?: number;
 }
@@ -68,16 +71,17 @@ export const reviewFilters = [
 ] as const;
 export type ReviewFilter = (typeof reviewFilters)[number];
 
+export const applicableReviewFilters = (
+    group: SimilarImageGroup,
+): ReviewFilter[] =>
+    group.reviewReasons?.length
+        ? ["all", "review", ...group.reviewReasons]
+        : ["all", "unflagged"];
+
 export const matchesReviewFilter = (
     group: SimilarImageGroup,
     filter: ReviewFilter,
-) => {
-    const reasons = group.reviewReasons ?? [];
-    if (filter === "all") return true;
-    if (filter === "review") return reasons.length > 0;
-    if (filter === "unflagged") return reasons.length === 0;
-    return reasons.includes(filter);
-};
+) => applicableReviewFilters(group).includes(filter);
 
 export const namedPeopleByFile = (
     people: Pick<Person, "id" | "name" | "fileIDs">[],
@@ -242,10 +246,12 @@ const imageFormat = (file: EnteFile) => {
     return ext === "jpeg" ? "jpg" : ext;
 };
 
+export const defaultSimilarImagesFormat = "same";
+
 export const findSimilarImages = async (
     onProgress: (progress: SimilarImagesProgress) => void,
     signal: AbortSignal,
-    format = "all",
+    format = defaultSimilarImagesFormat,
     sameFilename = false,
 ): Promise<SimilarImagesResult> => {
     const userID = ensureLocalUser().id;
@@ -428,9 +434,26 @@ export const formatPhotoTimeSpan = (ms: number, locale: string) => {
     }).format(ms / scale);
 };
 
-// Camera brackets can share a timestamp and exposure across distinct RAW files.
+const sameKnownCameraModel = (a: EnteFile, b: EnteFile) => {
+    const make = fileCameraMake(a);
+    const model = fileCameraModel(a);
+    return (
+        !!make &&
+        !!model &&
+        make === fileCameraMake(b) &&
+        model === fileCameraModel(b)
+    );
+};
+
+const isBracketPair = (a: EnteFile, b: EnteFile) => {
+    if (a.metadata.hash === b.metadata.hash) return false;
+    const gap = Math.abs(a.metadata.creationTime - b.metadata.creationTime);
+    // Subsecond timestamps can distinguish frames within one bracket.
+    return gap === 0 || (gap <= 1_000_000 && sameKnownCameraModel(a, b));
+};
+
 const hasRawSequence = (items: SimilarImageItem[]) => {
-    const frames = new Map<string, string>();
+    const sequences = new Map<string, Map<number, EnteFile[]>>();
     for (const { file } of items) {
         const { title, creationTime, hash } = file.metadata;
         if (!hash || !creationTime) continue;
@@ -442,21 +465,75 @@ const hasRawSequence = (items: SimilarImageItem[]) => {
         const [, prefix, digits, ext] = match;
         const number = Number(digits);
         if (!Number.isSafeInteger(number)) continue;
-        const key = `${creationTime}:${ext!.toLowerCase()}:${prefix!.toLowerCase()}:`;
-        // A three-frame bracket can split across groups, leaving only its endpoints.
-        for (const neighbor of [
-            number - 2,
-            number - 1,
-            number + 1,
-            number + 2,
-        ]) {
-            const other = frames.get(`${key}${neighbor}`);
-            if (other && other !== hash) return true;
+        const key = `${ext!.toLowerCase()}:${prefix!.toLowerCase()}`;
+        const frames = sequences.get(key) ?? new Map<number, EnteFile[]>();
+        sequences.set(key, frames);
+        const copies = frames.get(number) ?? [];
+        copies.push(file);
+        frames.set(number, copies);
+    }
+    // A three-frame bracket can split across groups, leaving only its endpoints.
+    for (const frames of sequences.values()) {
+        for (const [number, copies] of frames) {
+            for (const neighbor of [number + 1, number + 2]) {
+                const other = frames.get(neighbor);
+                if (
+                    other &&
+                    copies.some((a) => other.some((b) => isBracketPair(a, b)))
+                )
+                    return true;
+            }
         }
-        frames.set(`${key}${number}`, hash);
     }
     return false;
 };
+
+// An export can label the camera's local clock as UTC. Only discount that
+// offset when the filename independently corroborates the keeper's instant.
+const hasCorroboratedExportTime = (file: EnteFile, keeper: EnteFile) => {
+    const data = file.pubMagicMetadata?.data;
+    const kept = keeper.pubMagicMetadata?.data;
+    if (
+        !data?.dateTime ||
+        data.dateTime !== kept?.dateTime ||
+        kept.offsetTime ||
+        data.editedTime !== undefined ||
+        kept.editedTime !== undefined ||
+        !["Z", "+00:00", "+0000"].includes(data.offsetTime ?? "")
+    )
+        return false;
+    if (!sameKnownCameraModel(file, keeper)) return false;
+    const localAsUTC = Date.parse(`${data.dateTime}Z`);
+    const instant = keeper.metadata.creationTime / 1000;
+    const difference = Math.abs(localAsUTC - instant);
+    return (
+        file.metadata.creationTime / 1000 === localAsUTC &&
+        difference > 0 &&
+        difference <= 14 * 3600000 &&
+        difference % 900000 === 0 &&
+        iosExportUTCMilliseconds(file.metadata.title) ===
+            Math.floor(instant / 1000) * 1000
+    );
+};
+
+// Compare nearby points in metres so GPS precision and rounding boundaries
+// don't determine whether a copy needs review.
+const sameLocation = (a: Location, b: Location) => {
+    const radians = Math.PI / 180;
+    const meanLatitude = ((a.latitude + b.latitude) / 2) * radians;
+    const longitudeGap = Math.abs(a.longitude - b.longitude);
+    const east =
+        Math.min(longitudeGap, 360 - longitudeGap) * Math.cos(meanLatitude);
+    const north = a.latitude - b.latitude;
+    return Math.hypot(north, east) * radians * 6371000 <= 1;
+};
+
+// Some cameras save the original JPEG or RAW path as the image description.
+// Match only a complete DCIM path, even if the file was renamed after export.
+const isCameraPathCaption = (caption: string) =>
+    /^(?:[a-z]:)?[\\/]?dcim[\\/]\d{3}[a-z0-9_]{5}[\\/][a-z0-9_]{8}\.[a-z0-9]{3,4}$/i.test(
+        caption,
+    );
 
 export const reviewDetails = (
     items: SimilarImageItem[],
@@ -478,14 +555,21 @@ export const reviewDetails = (
             : index > 0 && canSuggestRemoval(item);
         (remove ? removed : retained).push(item.file);
     }
-    const locations = items
-        .map(({ file }) => fileLocation(file))
+    const retainedLocations = retained
+        .map(fileLocation)
         .filter((location) => location !== undefined);
-    const firstLocation = locations[0];
+    const removedLocations = removed
+        .map(fileLocation)
+        .filter((location) => location !== undefined);
     const reasons = new Set<ReviewReason>();
     if (hasRawSequence(items)) reasons.add("bracket");
     const dates = new Set(
         retained.map((file) => recordedPhotoDate(file)?.getTime()),
+    );
+    const offsets = new Set(
+        items
+            .map(({ file }) => file.pubMagicMetadata?.data.offsetTime)
+            .filter(Boolean),
     );
     const people = new Set(
         retained.flatMap((file) => namedPeople.get(file.id) ?? []),
@@ -500,6 +584,7 @@ export const reviewDetails = (
         const caption = data?.caption?.trim();
         if (
             caption &&
+            !isCameraPathCaption(caption) &&
             !retained.some(
                 (other) =>
                     other.pubMagicMetadata?.data.caption?.trim() === caption,
@@ -523,9 +608,11 @@ export const reviewDetails = (
             data?.offsetTime &&
             !retained.some(
                 (other) =>
-                    other.pubMagicMetadata?.data.offsetTime ===
-                        data.offsetTime &&
-                    recordedPhotoDate(other)?.getTime() === date,
+                    other.pubMagicMetadata?.data.offsetTime === data.offsetTime,
+            ) &&
+            !(
+                offsets.size === 1 &&
+                retained.some((other) => hasCorroboratedExportTime(file, other))
             )
         )
             reasons.add("offset");
@@ -555,20 +642,19 @@ export const reviewDetails = (
         if (namedPeople.get(file.id)?.some((id) => !people.has(id)))
             reasons.add("people");
     }
-    // A location on the keeper alone can also distinguish a copy worth retaining.
     if (
-        locations.length > 0 &&
-        (locations.length !== items.length ||
-            locations.some(
-                (location) =>
-                    location.latitude !== firstLocation!.latitude ||
-                    location.longitude !== firstLocation!.longitude,
-            ))
+        removedLocations.some(
+            (location) =>
+                !retainedLocations.some((keeper) =>
+                    sameLocation(location, keeper),
+                ),
+        )
     )
         reasons.add("location");
     return {
-        locatedCount: locations.length,
+        locatedCount: retainedLocations.length + removedLocations.length,
         reviewReasons: [...reasons],
+        missingOffset: reasons.has("offset") && offsets.size === 1,
         dateSpanMs: latest > earliest ? latest - earliest : undefined,
     };
 };
