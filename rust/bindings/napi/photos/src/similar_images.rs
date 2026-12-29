@@ -124,29 +124,9 @@ impl SimilarImagesIndex {
         exact: bool,
     ) -> Result<AsyncTask<SimilarImagesTask>> {
         let scratch = self.scratch.take().ok_or_else(closed_error)?;
-        let people = candidates
-            .iter()
-            .map(|candidate| {
-                (
-                    candidate.file_id,
-                    candidate.people.iter().cloned().collect(),
-                )
-            })
-            .collect();
-        let mut partitions = std::collections::BTreeMap::new();
-        for candidate in candidates {
-            partitions
-                .entry(candidate.partition)
-                .or_insert_with(Vec::new)
-                .push(shared::Candidate {
-                    file_id: candidate.file_id,
-                    created_at_micros: candidate.created_at_micros,
-                });
-        }
         Ok(AsyncTask::new(SimilarImagesTask {
             scratch: Some(scratch),
-            partitions: partitions.into_values().collect(),
-            people,
+            candidates,
             max_distance,
             exact,
         }))
@@ -163,8 +143,7 @@ impl SimilarImagesIndex {
 
 pub struct SimilarImagesTask {
     scratch: Option<ScratchIndex>,
-    partitions: Vec<Vec<shared::Candidate>>,
-    people: shared::People,
+    candidates: Vec<SimilarImageCandidate>,
     max_distance: f64,
     exact: bool,
 }
@@ -175,21 +154,28 @@ impl Task for SimilarImagesTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let scratch = self.scratch.take().ok_or_else(closed_error)?;
-        // Each partition has its own seeds and neighbor limit, sharing one index.
-        let groups = self
-            .partitions
-            .iter()
-            .filter(|part| part.len() > 1)
-            .try_fold(Vec::new(), |mut groups, candidates| {
-                groups.extend(shared::groups_in_index(
-                    &scratch.index,
-                    candidates,
-                    &self.people,
-                    self.max_distance,
-                    self.exact,
-                )?);
-                Ok::<_, ente_photos::ml_store::Error>(groups)
-            });
+        let mut people = shared::People::new();
+        let candidates = self
+            .candidates
+            .drain(..)
+            .map(|candidate| {
+                people.insert(candidate.file_id, candidate.people.into_iter().collect());
+                (
+                    candidate.partition,
+                    shared::Candidate {
+                        file_id: candidate.file_id,
+                        created_at_micros: candidate.created_at_micros,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let groups = shared::groups_in_partitioned_index(
+            &scratch.index,
+            candidates,
+            &people,
+            self.max_distance,
+            self.exact,
+        );
         let cleanup = scratch.close();
         let groups = groups.map_err(native_error)?;
         cleanup?;

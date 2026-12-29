@@ -1,6 +1,6 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::RangeInclusive,
 };
 
@@ -190,6 +190,29 @@ pub fn groups_in_index(
         |key, neighbors| matches.extend(file_neighbors(key, neighbors)),
     )?;
     Ok(group(&matches, &photos.ids, people, max_distance))
+}
+
+/// Search each partition independently, in key order, using the same index.
+/// Each partition has its own seeds and neighbor limit.
+pub fn groups_in_partitioned_index<K: Ord>(
+    index: &VecDb,
+    candidates: impl IntoIterator<Item = (K, Candidate)>,
+    people: &People,
+    max_distance: f64,
+    exact: bool,
+) -> Result<Vec<Group>> {
+    let mut partitions = BTreeMap::new();
+    for (key, candidate) in candidates {
+        partitions
+            .entry(key)
+            .or_insert_with(Vec::new)
+            .push(candidate);
+    }
+    let mut groups = Vec::new();
+    for part in partitions.values().filter(|part| part.len() > 1) {
+        groups.extend(groups_in_index(index, part, people, max_distance, exact)?);
+    }
+    Ok(groups)
 }
 
 pub fn library_groups(
