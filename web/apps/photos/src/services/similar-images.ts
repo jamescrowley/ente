@@ -47,6 +47,7 @@ export interface SimilarImageGroup {
     dateSpanMs?: number;
     locatedCount?: number;
     missingPeople?: MissingPeople[];
+    downsizedIDs?: ReadonlySet<number>;
 }
 
 interface MissingPeople {
@@ -57,6 +58,7 @@ interface MissingPeople {
 
 export const reviewReasons = [
     "bracket",
+    "aspect",
     "conflict",
     "date",
     "location",
@@ -546,6 +548,32 @@ const isCameraPathCaption = (caption: string) =>
         caption,
     );
 
+const aspectRatio = (file: EnteFile) => {
+    const { w, h } = file.pubMagicMetadata?.data ?? {};
+    return w && h && w > 0 && h > 0 ? w / h : undefined;
+};
+
+// Focus on substantial reductions in both dimensions. A small tolerance
+// accommodates rounding to whole pixels when a copy is resized.
+const downsizedCopies = (items: SimilarImageItem[]) => {
+    const ids = new Set<number>();
+    const keeper = items[0]?.file;
+    const original = keeper?.pubMagicMetadata?.data;
+    if (!original?.w || !original.h || original.w <= 0 || original.h <= 0)
+        return ids;
+    const ratio = original.w / original.h;
+    for (const item of items.slice(1)) {
+        if (!canSuggestRemoval(item)) continue;
+        const { w, h } = item.file.pubMagicMetadata?.data ?? {};
+        if (!w || !h || w <= 0 || h <= 0) continue;
+        if (w * 2 > original.w || h * 2 > original.h) continue;
+        const copyRatio = w / h;
+        if (Math.max(ratio, copyRatio) <= 1.01 * Math.min(ratio, copyRatio))
+            ids.add(item.file.id);
+    }
+    return ids;
+};
+
 export const reviewDetails = (
     items: SimilarImageItem[],
     namedPeople: NamedPeopleByFile,
@@ -574,6 +602,9 @@ export const reviewDetails = (
         .filter((location) => location !== undefined);
     const reasons = new Set<ReviewReason>();
     if (hasRawSequence(items)) reasons.add("bracket");
+    const retainedRatios = retained
+        .map(aspectRatio)
+        .filter((ratio) => ratio !== undefined);
     const dates = new Set(
         retained.map((file) => recordedPhotoDate(file)?.getTime()),
     );
@@ -589,6 +620,18 @@ export const reviewDetails = (
     );
     const missingPeople: MissingPeople[] = [];
     for (const file of removed) {
+        const ratio = aspectRatio(file);
+        // Compare the larger ratio to the smaller so the keeper choice
+        // doesn't change the threshold. Ignore ordinary resize rounding.
+        if (
+            ratio !== undefined &&
+            retainedRatios.length &&
+            retainedRatios.every(
+                (other) =>
+                    Math.max(ratio, other) >= 1.1 * Math.min(ratio, other),
+            )
+        )
+            reasons.add("aspect");
         const date = recordedPhotoDate(file)?.getTime();
         if (date !== undefined && !dates.has(date))
             reasons.add(
@@ -688,8 +731,9 @@ export const orderSimilarImageItems = (
     groups: SimilarImageGroup[],
     keeper: SimilarImagesKeeper,
     namedPeople: NamedPeopleByFile = new Map(),
+    downsizedOnly = false,
 ) =>
-    groups.map((group) => {
+    groups.flatMap((group) => {
         const items =
             keeper === "best"
                 ? bestCopies(group.items)
@@ -698,7 +742,16 @@ export const orderSimilarImageItems = (
                   : [...group.items].sort((a, b) =>
                         compareSimilarImageItems(a, b, keeper),
                     );
-        return { ...group, items, ...reviewDetails(items, namedPeople) };
+        const downsizedIDs = downsizedOnly ? downsizedCopies(items) : undefined;
+        if (downsizedIDs?.size === 0) return [];
+        return [
+            {
+                ...group,
+                items,
+                downsizedIDs,
+                ...reviewDetails(items, namedPeople, downsizedIDs),
+            },
+        ];
     });
 
 export const sortSimilarImageGroups = (
@@ -720,15 +773,19 @@ export const suggestedSimilarImageSelection = (
     overrides: ReadonlyMap<number, Set<number>> = new Map(),
 ) =>
     new Set(
-        groups.flatMap(({ id, items, reviewReasons }) =>
+        groups.flatMap(({ id, items, reviewReasons, downsizedIDs }) =>
             overrides.has(id)
-                ? [...overrides.get(id)!]
+                ? [...overrides.get(id)!].filter(
+                      (fileID) => !downsizedIDs || downsizedIDs.has(fileID),
+                  )
                 : reviewReasons?.length
                   ? []
-                  : items
-                        .slice(1)
-                        .filter(canSuggestRemoval)
-                        .map(({ file }) => file.id),
+                  : downsizedIDs
+                    ? [...downsizedIDs]
+                    : items
+                          .slice(1)
+                          .filter(canSuggestRemoval)
+                          .map(({ file }) => file.id),
         ),
     );
 
@@ -739,6 +796,7 @@ export const toggleSimilarImageSelection = (
 ) => {
     const next = new Set(selected);
     if (next.delete(fileID)) return next;
+    if (group.downsizedIDs && !group.downsizedIDs.has(fileID)) return next;
     if (
         group.items.some(
             (item) =>

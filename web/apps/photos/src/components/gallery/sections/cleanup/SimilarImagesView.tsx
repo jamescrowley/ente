@@ -132,6 +132,7 @@ export const SimilarImagesView: React.FC<
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
     const [sameFilename, setSameFilename] = useState(false);
+    const [downsizedOnly, setDownsizedOnly] = useState(false);
     const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState(defaultSimilarImagesFormat);
@@ -259,8 +260,9 @@ export const SimilarImagesView: React.FC<
                 ) ?? [],
                 keeper,
                 namedPeople,
+                downsizedOnly,
             ),
-        [result, reviewableIDs, keeper, namedPeople],
+        [result, reviewableIDs, keeper, namedPeople, downsizedOnly],
     );
     const groups = useMemo(
         () =>
@@ -706,6 +708,19 @@ export const SimilarImagesView: React.FC<
                                 }
                                 label={t("similar_images_same_filename")}
                             />
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={downsizedOnly}
+                                        onChange={(_, checked) => {
+                                            setDownsizedOnly(checked);
+                                            setOverrides(new Map());
+                                        }}
+                                    />
+                                }
+                                label={t("similar_images_downsized_only")}
+                            />
                             <TextField
                                 select
                                 size="small"
@@ -779,7 +794,11 @@ export const SimilarImagesView: React.FC<
                                 variant="small"
                                 sx={{ color: "text.muted" }}
                             >
-                                {t("similar_images_removal_hint")}
+                                {t(
+                                    downsizedOnly
+                                        ? "similar_images_downsized_hint"
+                                        : "similar_images_removal_hint",
+                                )}
                             </Typography>
                         </Stack>
                         <Stack
@@ -974,6 +993,8 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                         checked={data.selected.has(item.file.id)}
                         disabled={
                             data.stale ||
+                            (group.downsizedIDs !== undefined &&
+                                !group.downsizedIDs.has(item.file.id)) ||
                             item.trashSourceCollectionID === undefined ||
                             (retained === 1 && !data.selected.has(item.file.id))
                         }
@@ -1004,6 +1025,8 @@ const SimilarImageTile: React.FC<{
     const photoDate = recordedPhotoDate(item.file);
     const offset = item.file.pubMagicMetadata?.data.offsetTime;
     const details = [name];
+    const { w, h } = item.file.pubMagicMetadata?.data ?? {};
+    if (w && h) details.push(`${w} × ${h}`);
     if (photoDate) {
         const zone = offset
             ? `UTC${offset === "Z" ? "+00:00" : offset}`

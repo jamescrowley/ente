@@ -303,6 +303,77 @@ const rank = (files: EnteFile[], people = namedPeopleByFile([])) => {
     return orderSimilarImageItems([group], "best", people)[0]!;
 };
 
+test("downsized only selects substantially smaller copies with matching framing in a mixed group", () => {
+    const copies = [
+        [4000, 3000],
+        [3900, 2925],
+        [2000, 1500],
+        [1080, 811],
+        [1080, 1080],
+        [1080, 800],
+        [1000, 750],
+        [1000, 0],
+    ].map(([w, h], index) => {
+        const entry = file(index + 1, index === 6 ? 3 : 1, 100 + index);
+        entry.pubMagicMetadata = {
+            data: { w, h },
+        } as EnteFile["pubMagicMetadata"];
+        return entry;
+    });
+    // Keep a full-size favorite first and protect the smaller favorite too.
+    const source = rank([...copies, file(1, 3)]);
+    const [group] = orderSimilarImageItems([source], "best", undefined, true);
+    expect(group!.items).toHaveLength(copies.length);
+    expect(group!.reviewReasons).toEqual([]);
+    const selected = suggestedSimilarImageSelection([group!]);
+    expect(selected).toEqual(new Set([3, 4]));
+    expect(similarImageSelectionSummary([group!], selected).count).toBe(2);
+    expect(toggleSimilarImageSelection(selected, group!, 5)).toEqual(selected);
+    expect(toggleSimilarImageSelection(selected, group!, 2)).toEqual(selected);
+    expect(
+        suggestedSimilarImageSelection(
+            [group!],
+            new Map([[group!.id, new Set([1, 2, 3, 5])]]),
+        ),
+    ).toEqual(new Set([3]));
+    const plan = planSimilarImageRemoval(1, [group!], selected, collections);
+    expect(plan.trash.map(({ id }) => id)).toEqual([3, 4]);
+    expect(plan.replacements[0]!.retained).toHaveLength(6);
+    expect(
+        orderSimilarImageItems([source], "best")[0]!.reviewReasons,
+    ).toContain("aspect");
+});
+
+test("downsized only hides groups with no eligible reduction and preserves metadata warnings", () => {
+    const original = file(1, 1, 500);
+    const copy = file(2, 1);
+    original.pubMagicMetadata = {
+        data: { w: 4000, h: 3000 },
+    } as EnteFile["pubMagicMetadata"];
+    copy.pubMagicMetadata = {
+        data: { w: 2200, h: 1650 },
+    } as EnteFile["pubMagicMetadata"];
+    const filter = () =>
+        orderSimilarImageItems(
+            [rank([original, copy])],
+            "best",
+            undefined,
+            true,
+        );
+    expect(filter()).toEqual([]);
+    copy.pubMagicMetadata!.data.w = 1080;
+    copy.pubMagicMetadata!.data.h = 1080;
+    expect(filter()).toEqual([]);
+    copy.pubMagicMetadata!.data.h = 810;
+    copy.pubMagicMetadata!.data.caption = "Trip";
+    const groups = filter();
+    expect(groups[0]!.reviewReasons).toEqual(["caption"]);
+    expect(suggestedSimilarImageSelection(groups)).toEqual(new Set());
+    expect(toggleSimilarImageSelection(new Set(), groups[0]!, 2)).toEqual(
+        new Set([2]),
+    );
+});
+
 test("larger GoPro JPEG ranks first, but a saved date on the smaller copy requires review", () => {
     const larger = file(1, 1, 11355398);
     const dated = file(2, 1, 6049541);
@@ -337,6 +408,59 @@ test("a corroborated Facebook filename wins a near tie in JPEG sizes", () => {
     const group = rank([random, named]);
     expect(group.items[0]!.file.id).toBe(1);
     expect(suggestedSimilarImageSelection([group])).toEqual(new Set([2]));
+});
+
+test("substantial aspect ratio differences require review in either direction", () => {
+    const original = file(1, 1, 500);
+    const crop = file(2, 1);
+    original.pubMagicMetadata = {
+        data: { w: 4000, h: 3000 },
+    } as EnteFile["pubMagicMetadata"];
+    crop.pubMagicMetadata = {
+        data: { w: 1080, h: 1080 },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([original, crop]);
+    expect(group.reviewReasons).toEqual(["aspect"]);
+    expect(matchesReviewFilter(group, "aspect")).toBe(true);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    expect(
+        reviewDetails(group.items, new Map(), new Set([original.id]))
+            .reviewReasons,
+    ).toEqual(["aspect"]);
+    const otherSquare = file(3, 3);
+    otherSquare.pubMagicMetadata = {
+        data: { w: 600, h: 600 },
+    } as EnteFile["pubMagicMetadata"];
+    expect(
+        reviewDetails(
+            rank([original, crop, otherSquare]).items,
+            new Map(),
+            new Set([crop.id]),
+        ).reviewReasons,
+    ).toEqual([]);
+});
+
+test("aspect ratio warnings allow resizing and rounding and require known dimensions", () => {
+    const original = file(1, 1, 500);
+    const copy = file(2, 1);
+    original.pubMagicMetadata = {
+        data: { w: 4000, h: 3000 },
+    } as EnteFile["pubMagicMetadata"];
+    for (const [w, h] of [
+        [1080, 811],
+        [1080, 810],
+        [0, 810],
+        [1080, undefined],
+    ]) {
+        copy.pubMagicMetadata = {
+            data: { w, h },
+        } as EnteFile["pubMagicMetadata"];
+        expect(rank([original, copy]).reviewReasons).toEqual([]);
+    }
+    copy.pubMagicMetadata = {
+        data: { w: 1080, h: 720 },
+    } as EnteFile["pubMagicMetadata"];
+    expect(rank([original, copy]).reviewReasons).toEqual(["aspect"]);
 });
 
 test("favorites take priority, then resolution, with conflicting metadata flagged", () => {
