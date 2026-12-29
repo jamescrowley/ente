@@ -95,6 +95,9 @@ if (process.type === "utility") {
                 await scanner.addSimilarImagesBatch('fixture', rows);
                 const detached = rows.embeddings.byteLength === 0;
                 const groups = await scanner.finishSimilarImagesScan('fixture', [1,2,3,4,5,6].map(fileId => ({fileId, createdAtMicros: 100-fileId})), []);
+                await scanner.beginSimilarImagesScan('lookup');
+                await scanner.addSimilarImagesBatch('lookup', batch([1,2,3,4], [vector(0,0),vector(0,0.0003),vector(0,0.015),vector(10,0)]));
+                const lookup = await scanner.finishSimilarImagesScan('lookup', [], [], 1);
                 await scanner.beginSimilarImagesScan('cancel-finish');
                 const pendingIDs = Array.from({length: 1000}, (_,i)=>i+1);
                 await scanner.addSimilarImagesBatch('cancel-finish',batch(pendingIDs,pendingIDs.map(clustered)));
@@ -120,7 +123,7 @@ if (process.type === "utility") {
                 await scanner.beginSimilarImagesScan('port-close');
                 await scanner.addSimilarImagesBatch('port-close',batch([1],[vector(0,0)]));
                 port.close();
-                postMessage({detached, cancelled, groups, benchmark:{count,ingestionMs,finishMs,utilityPeakRssKiB,groups:found.length}});
+                postMessage({detached, cancelled, groups, lookup, benchmark:{count,ingestionMs,finishMs,utilityPeakRssKiB,groups:found.length}});
             } catch (error) { postMessage({error: String(error)}); }
         };`,
     );
@@ -158,6 +161,7 @@ if (process.type === "utility") {
         assert.equal(result.error, undefined);
         assert.equal(result.detached, false);
         assert.equal(result.cancelled, true);
+        assert.deepEqual(result.lookup.map(({ fileIds }) => fileIds), [[1, 2, 3]]);
         assert.deepEqual(
             result.groups.map(({ fileIds, tier }) => [fileIds, tier]),
             [

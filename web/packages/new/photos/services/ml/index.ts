@@ -174,6 +174,7 @@ export const scanSimilarImages = async (
     candidates: SimilarImagesCandidate[],
     onProgress: (progress: SimilarImagesProgress) => void,
     signal: AbortSignal,
+    sourceID?: number,
 ): Promise<SimilarImagesScanResult> => {
     const state = _state;
     if (!isDesktop || !state.isMLEnabled)
@@ -216,6 +217,7 @@ export const scanSimilarImages = async (
             proxy((progress: SimilarImagesProgress) => {
                 if (!controller.signal.aborted) onProgress(progress);
             }),
+            sourceID,
         );
     };
     try {

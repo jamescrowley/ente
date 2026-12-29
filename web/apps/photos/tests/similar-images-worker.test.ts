@@ -54,6 +54,27 @@ beforeEach(() => {
     );
 });
 
+test("a single-photo query indexes all pages without reading people or sending grouping metadata", async () => {
+    const native = scanner();
+    await runSimilarImagesScan(
+        native,
+        "lookup",
+        candidates,
+        new AbortController().signal,
+        vi.fn(),
+        1001,
+    );
+    expect(native.addSimilarImagesBatch).toHaveBeenCalledTimes(2);
+    expect(native.finishSimilarImagesScan).toHaveBeenCalledWith(
+        "lookup",
+        [],
+        [],
+        1001,
+    );
+    expect(savedCGroups).not.toHaveBeenCalled();
+    expect(native.cancelSimilarImagesScan).toHaveBeenCalledWith("lookup");
+});
+
 test("packs only valid finite, nonzero 512-dimensional vectors", () => {
     const invalid = embedding(3);
     invalid[1] = NaN;

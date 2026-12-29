@@ -12,9 +12,11 @@ import {
 import type { Collection } from "ente-media/collection";
 import type { EnteFile } from "ente-media/file";
 import { fileFileName } from "ente-media/file-metadata";
+import { useMLStatusSnapshot } from "ente-new/photos/components/utils/use-snapshot";
 import { moveToTrash } from "ente-new/photos/services/collection";
 import type { CollectionSummary } from "ente-new/photos/services/collection-summary";
 import { PseudoCollectionID } from "ente-new/photos/services/collection-summary";
+import { isMLSupported } from "ente-new/photos/services/ml";
 import { usePhotosAppContext } from "ente-new/photos/types/context";
 import { t } from "i18next";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -24,6 +26,7 @@ import {
     type FileListAnnotatedFile,
     type FileListProps,
 } from "./FileList";
+import { SimilarImagesDialog } from "./SimilarImagesDialog";
 
 export type FileListWithViewerProps = {
     files: EnteFile[];
@@ -141,6 +144,8 @@ export const FileListWithViewer: React.FC<FileListWithViewerProps> = ({
     } = usePhotosNavigation();
     const [openFileViewer, setOpenFileViewer] = useState(false);
     const [currentIndex, setCurrentIndex] = useState(0);
+    const [similarSource, setSimilarSource] = useState<EnteFile>();
+    const mlStatus = useMLStatusSnapshot();
     const { showNotification, setIsFileViewerOpen } = usePhotosAppContext();
     const updateOpenFileViewer = useCallback(
         (open: boolean) => {
@@ -284,11 +289,28 @@ export const FileListWithViewer: React.FC<FileListWithViewerProps> = ({
                 isCommentsFeatureEnabled
                 onTriggerRemotePull={handleTriggerRemotePull}
                 onDownload={handleDownload}
+                onFindSimilarImages={
+                    isMLSupported && mlStatus && mlStatus.phase !== "disabled"
+                        ? setSimilarSource
+                        : undefined
+                }
                 onDelete={handleDelete}
                 onSaveEditedImageCopy={handleSaveEditedImageCopy}
                 onAddFileToCollection={onAddFileToCollection}
                 activeCollectionID={activeCollectionID}
             />
+            {similarSource && (
+                <SimilarImagesDialog
+                    source={similarSource}
+                    onClose={() => {
+                        setSimilarSource(undefined);
+                        const index = files.findIndex(
+                            ({ id }) => id === similarSource.id,
+                        );
+                        if (index >= 0) handleThumbnailClick(index);
+                    }}
+                />
+            )}
         </Container>
     );
 };

@@ -261,20 +261,43 @@ const imageFormat = (file: EnteFile) => {
 
 export const defaultSimilarImagesFormat = "same";
 
-export const findSimilarImages = async (
-    onProgress: (progress: SimilarImagesProgress) => void,
-    signal: AbortSignal,
-    format = defaultSimilarImagesFormat,
-    sameFilename = false,
-): Promise<SimilarImagesResult> => {
+const loadSimilarImagesLibrary = async () => {
     const userID = ensureLocalUser().id;
     const [collections, files, trashIDs] = await Promise.all([
         savedAllCollections(),
         savedCollectionFiles(),
         savedTrashItemFileIDs(),
     ]);
+    return similarImagesSnapshot(userID, collections, files, trashIDs);
+};
+
+export const findSimilarImagesForFile = async (
+    sourceID: number,
+    signal: AbortSignal,
+) => {
+    const byFile = await loadSimilarImagesLibrary();
+    if (!byFile.has(sourceID)) return undefined;
+    const candidates = [...byFile.values()].map(({ file }) => ({
+        fileId: file.id,
+        createdAtMicros: fileCreationTime(file),
+    }));
+    const { groups } = await scanSimilarImages(
+        candidates,
+        () => undefined,
+        signal,
+        sourceID,
+    );
+    return groups[0]?.fileIds.slice(1).map((id) => byFile.get(id)!.file);
+};
+
+export const findSimilarImages = async (
+    onProgress: (progress: SimilarImagesProgress) => void,
+    signal: AbortSignal,
+    format = defaultSimilarImagesFormat,
+    sameFilename = false,
+): Promise<SimilarImagesResult> => {
+    const byFile = await loadSimilarImagesLibrary();
     signal.throwIfAborted();
-    const byFile = similarImagesSnapshot(userID, collections, files, trashIDs);
     const formats = new Set<string>();
     const candidates: SimilarImagesCandidate[] = [];
     const byName = new Map<string, SimilarImagesCandidate[]>();
