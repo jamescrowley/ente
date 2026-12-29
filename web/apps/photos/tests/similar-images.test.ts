@@ -141,6 +141,7 @@ test("scan passes eligible unique candidates and uses returned tiers, actual siz
     const result = await findSimilarImages(
         vi.fn(),
         new AbortController().signal,
+        "all",
     );
     expect(scan.mock.calls[0]![0]).toEqual(
         [9, 8, 7, 2, 1].map((fileId) => ({
@@ -202,8 +203,8 @@ test("unselecting an item allows selecting a different member while retaining on
     expect(original).toEqual(new Set([2]));
 });
 
-test("format matching partitions original extensions and JPEG includes JPG", async () => {
-    const names = ["photo.JPEG", "copy.jpg", "copy.png", "noExtension"];
+test("the default scan separates RAW from developed JPEGs and treats JPG and JPEG alike", async () => {
+    const names = ["photo.JPEG", "copy.jpg", "photo.ARW", "noExtension"];
     savedCollections.mockResolvedValue(collections);
     savedFiles.mockResolvedValue(
         names.map((title, i) => {
@@ -214,14 +215,14 @@ test("format matching partitions original extensions and JPEG includes JPG", asy
     );
     savedTrash.mockResolvedValue(new Set());
     scan.mockResolvedValue({ groups: [], checked: 0, stale: false });
-    const run = (format: string) =>
+    const run = (format?: string) =>
         findSimilarImages(vi.fn(), new AbortController().signal, format);
-    const same = await run("same");
-    expect(same.formats).toEqual(["jpg", "png"]);
+    const same = await run();
+    expect(same.formats).toEqual(["arw", "jpg"]);
     expect(same.eligible).toBe(3);
     expect(scan).toHaveBeenLastCalledWith(
         [
-            { fileId: 3, createdAtMicros: 3000, partition: "png" },
+            { fileId: 3, createdAtMicros: 3000, partition: "arw" },
             { fileId: 2, createdAtMicros: 2000, partition: "jpg" },
             { fileId: 1, createdAtMicros: 1000, partition: "jpg" },
         ],
@@ -360,7 +361,7 @@ test("favorites take priority, then resolution, with conflicting metadata flagge
     expect(rank([small, large, file(3, 3)]).items[0]!.file.id).toBe(3);
 });
 
-test("a single location flags the four-copy group regardless of which copy ranks first", () => {
+test("a single location needs review only when the located copy would be removed", () => {
     const copies = [1306791, 1119126, 885113, 885067].map((size, i) =>
         file(i + 1, 1, size),
     );
@@ -374,15 +375,17 @@ test("a single location flags the four-copy group regardless of which copy ranks
     const located = copies[0]!;
     located.metadata.latitude = 1;
     located.metadata.longitude = 2;
-    for (const group of [
-        rank(copies),
-        rank([...copies, file(2, 3, 1119126)]),
-    ]) {
-        expect(group.locatedCount).toBe(1);
-        expect(group.reviewReasons).toEqual(["location"]);
-        expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
-    }
-    expect(rank(copies).items[0]!.file.id).toBe(1);
+    const group = rank(copies);
+    expect(group.items[0]!.file.id).toBe(1);
+    expect(group.locatedCount).toBe(1);
+    expect(group.reviewReasons).toEqual([]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set([2, 3, 4]));
+    expect(
+        reviewDetails(group.items, new Map(), new Set([1])).reviewReasons,
+    ).toEqual(["location"]);
+    const favorite = rank([...copies, file(2, 3, 1119126)]);
+    expect(favorite.reviewReasons).toEqual(["location"]);
+    expect(suggestedSimilarImageSelection([favorite])).toEqual(new Set());
     const other = copies[1]!;
     other.pubMagicMetadata!.data.lat = 1;
     other.pubMagicMetadata!.data.long = 2;
@@ -390,6 +393,20 @@ test("a single location flags the four-copy group regardless of which copy ranks
     other.pubMagicMetadata!.data.long = 3;
     expect(rank([located, other]).reviewReasons).toEqual(["location"]);
     expect(rank(copies.slice(2)).reviewReasons).toEqual([]);
+});
+
+test("nearby GPS coordinates match across rounding boundaries, but distinct locations need review", () => {
+    const keeper = file(1, 1, 500);
+    const copy = file(2, 1);
+    keeper.metadata.latitude = 51.497638888888886;
+    keeper.metadata.longitude = -9.316105555555556;
+    copy.metadata.latitude = 51.497639472222225;
+    copy.metadata.longitude = -9.316105166666667;
+    const group = rank([keeper, copy]);
+    expect(group.reviewReasons).toEqual([]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set([2]));
+    copy.metadata.latitude += 0.00002;
+    expect(rank([keeper, copy]).reviewReasons).toEqual(["location"]);
 });
 
 test("unchanged background pulls preserve review, but changes to membership, file versions or favorites invalidate it", () => {
@@ -587,6 +604,68 @@ test("protect a Live Photo unless a retained copy preserves its motion clip", ()
     expect(rank([still, live, favorite]).reviewReasons).toEqual(["live"]);
 });
 
+test("a matching iOS export clock corroborates the higher-resolution camera copy", () => {
+    const camera = file(1, 1, 7751066);
+    const copy = file(2, 1, 1888312);
+    const metadata = {
+        dateTime: "2025-04-22T10:52:22.000",
+        cameraMake: "SONY",
+        cameraModel: "ILCE-7CM2",
+    };
+    camera.metadata.title = "DSC02483.jpg";
+    camera.metadata.creationTime = Date.parse("2025-04-22T00:52:22Z") * 1000;
+    camera.pubMagicMetadata = {
+        data: { ...metadata, w: 6784, h: 4523 },
+    } as EnteFile["pubMagicMetadata"];
+    copy.metadata.title = "20250422_005222580_iOS.jpg";
+    copy.metadata.creationTime = Date.parse("2025-04-22T10:52:22Z") * 1000;
+    copy.pubMagicMetadata = {
+        data: { ...metadata, w: 4898, h: 3266, offsetTime: "+00:00" },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([copy, camera]);
+    expect(group.reviewReasons).toEqual([]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set([copy.id]));
+
+    // The saved date alone cannot establish which clock is correct.
+    copy.metadata.title = "renamed.jpg";
+    expect(rank([camera, copy]).reviewReasons).toEqual(["offset"]);
+    expect(rank([camera, copy]).missingOffset).toBe(true);
+    copy.metadata.title = "20250422_005223580_iOS.jpg";
+    expect(rank([camera, copy]).reviewReasons).toEqual(["offset"]);
+    copy.metadata.title = "20250422_005222580_iOS.jpg";
+    const cameraData = camera.pubMagicMetadata!.data;
+    cameraData.offsetTime = "+10:00";
+    expect(rank([camera, copy]).reviewReasons).toEqual(["offset"]);
+    expect(rank([camera, copy]).missingOffset).toBe(false);
+    cameraData.offsetTime = undefined;
+    cameraData.cameraModel = undefined;
+    expect(rank([camera, copy]).reviewReasons).toEqual(["offset", "camera"]);
+});
+
+test("the GoPro export still needs review when its filename clock is one hour ahead", () => {
+    const camera = file(1, 1, 4788370);
+    const copy = file(2, 1, 3015626);
+    const data = {
+        dateTime: "2021-11-15T06:42:06.000",
+        cameraMake: "GoPro",
+        cameraModel: "HERO10 Black",
+        w: 3897,
+        h: 2923,
+    };
+    camera.metadata.title = "GOPR0363.jpg";
+    camera.metadata.creationTime = Date.parse("2021-11-14T19:42:06Z") * 1000;
+    camera.pubMagicMetadata = { data } as EnteFile["pubMagicMetadata"];
+    copy.metadata.title = "20211114_204206000_iOS.jpg";
+    copy.metadata.creationTime = Date.parse("2021-11-15T06:42:06Z") * 1000;
+    copy.pubMagicMetadata = {
+        data: { ...data, offsetTime: "+00:00" },
+    } as EnteFile["pubMagicMetadata"];
+    const group = rank([camera, copy]);
+    expect(group.reviewReasons).toEqual(["offset"]);
+    expect(group.missingOffset).toBe(true);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+});
+
 test("check saved edits, offsets and camera details against all retained copies", () => {
     const keeper = file(1, 1, 500);
     const other = file(2, 1);
@@ -647,6 +726,59 @@ test("named person assignments are compared by identity and manual choices can c
     ).toEqual([]);
 });
 
+test("Sony RAW frames 198 ms apart flag a bracket and date difference, with matching UTC offsets", () => {
+    const frames = [309, 507].map((ms, index) => {
+        const entry = file(index + 1, 1);
+        entry.metadata.title = `DSC0306${index + 1}.ARW`;
+        entry.metadata.creationTime = (1759724348000 + ms) * 1000;
+        entry.metadata.hash = String(index);
+        entry.pubMagicMetadata = {
+            data: {
+                dateTime: `2025-10-06T14:19:08.${ms}`,
+                offsetTime: "+10:00",
+                cameraMake: "SONY",
+                cameraModel: "ILCE-7CM2",
+            },
+        } as EnteFile["pubMagicMetadata"];
+        return entry;
+    });
+    const group = rank(frames);
+    expect(group.reviewReasons).toEqual(["bracket", "conflict"]);
+    expect(group.dateSpanMs).toBe(198);
+    expect(group.missingOffset).toBe(false);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    expect(
+        reviewDetails(group.items, new Map(), new Set([1])).reviewReasons,
+    ).toEqual(["bracket", "conflict"]);
+    const [first, second] = frames;
+    second!.metadata.creationTime = first!.metadata.creationTime + 1000000;
+    expect(rank(frames).reviewReasons).toContain("bracket");
+    second!.metadata.creationTime++;
+    expect(rank(frames).reviewReasons).toEqual(["conflict"]);
+    second!.metadata.creationTime = first!.metadata.creationTime + 198000;
+    second!.pubMagicMetadata!.data.cameraModel = "Other";
+    expect(rank(frames).reviewReasons).not.toContain("bracket");
+});
+
+test("repeated RAW frame numbers preserve distinct hashes in either copy order", () => {
+    for (const hashes of [
+        ["A", "B", "B"],
+        ["B", "A", "B"],
+    ]) {
+        const frames = hashes.map((hash, index) => {
+            const entry = file(index + 1, 1);
+            entry.metadata.title =
+                index === 2 ? "DSC02223.ARW" : "DSC02221.ARW";
+            entry.metadata.creationTime = 1745121558000000;
+            entry.metadata.hash = hash;
+            return entry;
+        });
+        const group = rank(frames);
+        expect(group.reviewReasons).toEqual(["bracket"]);
+        expect(suggestedSimilarImageSelection([group])).toEqual(new Set());
+    }
+});
+
 test("same-time RAW frames up to two numbers apart with distinct hashes need review regardless of order", () => {
     const frames = [2221, 2223, 2222].map((number, index) => {
         const entry = file(index + 1, 1);
@@ -678,7 +810,7 @@ test("same-time RAW frames up to two numbers apart with distinct hashes need rev
     next!.metadata.hash = first!.metadata.hash;
     expect(rank([first!, next!]).reviewReasons).toEqual([]);
     next!.metadata.hash = "different";
-    next!.metadata.creationTime++;
+    next!.metadata.creationTime += 1000001;
     expect(rank([first!, next!]).reviewReasons).toEqual([]);
     next!.metadata.creationTime = first!.metadata.creationTime;
     next!.metadata.title = "DSC02222.jpg";

@@ -29,6 +29,15 @@ export interface SimilarImageRemoval {
     sharedAlbums: Set<number>;
 }
 
+const isSharedAlbum = (album: Collection, userID: number) =>
+    album.owner.id !== userID ||
+    album.sharees.length > 0 ||
+    album.publicURLs.length > 0;
+
+// Mobile only auto-adds to albums, never to system collections.
+const requiresAlbumCoverage = (album: Collection) =>
+    album.type !== "favorites" && album.type !== "uncategorized";
+
 /** Freeze the visible selection and the unchecked copies in each group. */
 export const planSimilarImageRemoval = (
     userID: number,
@@ -72,18 +81,8 @@ export const planSimilarImageRemoval = (
             for (const id of item.collectionIDs) {
                 const album = byID.get(id);
                 if (!album) throw new Error("Unknown album");
-                if (
-                    album.owner.id !== userID ||
-                    album.sharees.length ||
-                    album.publicURLs.length
-                )
-                    plan.sharedAlbums.add(id);
-                // Mobile only auto-adds to albums, never to system collections.
-                if (
-                    album.type !== "favorites" &&
-                    album.type !== "uncategorized" &&
-                    !covered.has(id)
-                )
+                if (isSharedAlbum(album, userID)) plan.sharedAlbums.add(id);
+                if (requiresAlbumCoverage(album) && !covered.has(id))
                     missing.add(id);
             }
         }
@@ -149,16 +148,13 @@ const verifyMemberships = (
                 const album = collections.get(id);
                 if (!album) return false;
                 if (
-                    (album.owner.id !== plan.userID ||
-                        album.sharees.length ||
-                        album.publicURLs.length) &&
+                    isSharedAlbum(album, plan.userID) &&
                     !plan.sharedAlbums.has(id)
                 )
                     return false;
                 if (
                     afterAdding &&
-                    album.type !== "favorites" &&
-                    album.type !== "uncategorized" &&
+                    requiresAlbumCoverage(album) &&
                     !covered.has(id)
                 )
                     return false;

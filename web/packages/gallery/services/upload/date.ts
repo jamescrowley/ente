@@ -62,16 +62,8 @@ const parseEpochMicrosecondsFromFileName = (fileName: string) => {
     }
 
     if (!date) {
-        const [name] = nameAndExtension(fileName);
-
-        if (name.endsWith("_iOS")) {
-            // iOS exports can encode UTC as 20230427_145116000_iOS.jpg.
-            const p = name.split("_");
-            if (p.length == 3) {
-                const dateString = `${p[0]}-${p[1]}`;
-                date = parseDateFromFusedDateString(dateString);
-            }
-        }
+        const components = iosExportDateComponents(fileName);
+        if (components) date = validateAndGetDateFromComponents(components);
     }
 
     if (!date) {
@@ -103,15 +95,44 @@ interface DateComponents {
     second: number;
 }
 
+// iOS exports can encode UTC as 20230427_145116000_iOS.jpg.
+const iosExportDateComponents = (fileName: string) => {
+    const [name] = nameAndExtension(fileName);
+    if (!name.endsWith("_iOS")) return undefined;
+    const parts = name.split("_");
+    if (parts.length !== 3) return undefined;
+    return fusedDateComponents(`${parts[0]}-${parts[1]}`);
+};
+
+/** Read the export clock as UTC, independently of the viewer's time zone. */
+export const iosExportUTCMilliseconds = (fileName: string) => {
+    const components = iosExportDateComponents(fileName);
+    if (!components) return undefined;
+    const { year, month, day, hour, minute, second } = components;
+    const date = new Date(Date.UTC(year, month, day, hour, minute, second));
+    if (
+        date.getUTCFullYear() === year &&
+        date.getUTCMonth() === month &&
+        date.getUTCDate() === day &&
+        date.getUTCHours() === hour &&
+        date.getUTCMinutes() === minute &&
+        date.getUTCSeconds() === second
+    )
+        return date.getTime();
+    return undefined;
+};
+
 const parseDateFromFusedDateString = (s: string) =>
-    validateAndGetDateFromComponents({
-        year: Number(s.slice(0, 4)),
-        month: Number(s.slice(4, 6)) - 1,
-        day: Number(s.slice(6, 8)),
-        hour: Number(s.slice(9, 11)),
-        minute: Number(s.slice(11, 13)),
-        second: Number(s.slice(13, 15)),
-    });
+    validateAndGetDateFromComponents(fusedDateComponents(s));
+
+const fusedDateComponents = (s: string): DateComponents => ({
+    year: Number(s.slice(0, 4)),
+    month: Number(s.slice(4, 6)) - 1,
+    day: Number(s.slice(6, 8)),
+    hour: Number(s.slice(9, 11)),
+    minute: Number(s.slice(11, 13)),
+    second: Number(s.slice(13, 15)),
+});
 
 export const parseDateFromDigitGroups = (s: string) =>
     parseDateFromLeadingDigitGroups(s) ?? parseDateAfterNumbers(s);
