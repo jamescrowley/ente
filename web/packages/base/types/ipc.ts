@@ -154,6 +154,7 @@ export interface ElectronMLWorker {
         id: string,
         candidates: SimilarImagesCandidate[],
         people: SimilarImagesPersonRecord[],
+        sourceID?: number,
     ) => Promise<SimilarImagesGroup[]>;
     cancelSimilarImagesScan: (id: string) => Promise<void>;
     computeCLIPTextEmbeddingIfAvailable: (

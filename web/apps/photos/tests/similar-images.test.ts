@@ -10,6 +10,7 @@ import {
 import {
     findSimilarImages,
     formatPhotoTimeSpan,
+    findSimilarImagesForFile,
     matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
@@ -116,6 +117,25 @@ const files = [
 ];
 
 test("snapshot considers hidden memberships, trash, ownership, type and all album associations", () => {
+test("viewer lookup searches eligible library photos and preserves nearest-first order", async () => {
+    savedFiles.mockResolvedValueOnce(files);
+    savedCollections.mockResolvedValueOnce(collections);
+    savedTrash.mockResolvedValueOnce(new Set([6]));
+    scan.mockResolvedValueOnce({ groups: [{ fileIds: [1, 8, 2] }] });
+    const signal = new AbortController().signal;
+    const matches = await findSimilarImagesForFile(1, signal);
+    expect(matches?.map(({ id }) => id)).toEqual([8, 2]);
+    expect(scan).toHaveBeenLastCalledWith(
+        [1, 2, 7, 8, 9].map((fileId) => ({
+            fileId,
+            createdAtMicros: fileId * 1000,
+        })),
+        expect.any(Function),
+        signal,
+        1,
+    );
+});
+
     const result = similarImagesSnapshot(1, collections, files, new Set([6]));
     expect([...result.keys()]).toEqual([1, 2, 7, 8, 9]);
     expect(result.get(1)).toMatchObject({

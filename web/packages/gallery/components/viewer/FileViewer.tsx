@@ -9,6 +9,7 @@ import {
     KeyboardIcon,
     MinimizeScreenIcon,
     Navigation03Icon,
+    Search01Icon,
     Unarchive03Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -145,6 +146,7 @@ export type FileViewerProps = ModalVisibilityProps & {
         visibility: ItemVisibility,
     ) => Promise<void>;
     onDownload?: (file: EnteFile) => void;
+    onFindSimilarImages?: (file: EnteFile) => void;
     onSendLink?: (file: EnteFile) => void;
     onDelete?: (file: EnteFile) => Promise<void>;
     onSaveEditedImageCopy?: ImageEditorOverlayProps["onSaveEditedCopy"];
@@ -192,6 +194,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
     onToggleFavorite,
     onFileVisibilityUpdate,
     onDownload,
+    onFindSimilarImages,
     onSendLink,
     onDelete,
     onSelectCollection,
@@ -1905,6 +1908,24 @@ export const FileViewer: React.FC<FileViewerProps> = ({
                         <ContextMenuItem onClick={handleAddFileToCollection}>
                             <HugeiconsIcon icon={Add01Icon} size={20} />
                             {t("add_to_album")}
+                        </ContextMenuItem>
+                    )}
+                {onFindSimilarImages &&
+                    activeAnnotatedFile.annotation.isOwnFile &&
+                    !isInHiddenSection &&
+                    !isInTrashSection &&
+                    (activeAnnotatedFile.file.metadata.fileType ===
+                        FileType.image ||
+                        activeAnnotatedFile.file.metadata.fileType ===
+                            FileType.livePhoto) && (
+                        <ContextMenuItem
+                            onClick={() => {
+                                handleClose();
+                                onFindSimilarImages(activeAnnotatedFile.file);
+                            }}
+                        >
+                            <HugeiconsIcon icon={Search01Icon} size={20} />
+                            {t("find_similar_images")}
                         </ContextMenuItem>
                     )}
                 {canCopyImage() && (

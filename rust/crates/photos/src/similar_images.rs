@@ -166,6 +166,35 @@ pub fn groups_in_partitions(
     Ok(groups)
 }
 
+/// Search a CLIP index containing only eligible photos. Return the source
+/// followed by its nearest neighbors, even if they belong to other groups.
+/// A missing source returns no group. An isolated source returns just itself.
+pub fn matches_in_index(index: &VecDb, source_id: i64, max_distance: f64) -> Result<Option<Group>> {
+    let found = index.bulk_search_stored(
+        &[source_id.to_string()],
+        NEIGHBORS,
+        Some(max_distance as f32),
+        true,
+        false,
+    )?;
+    Ok(found.into_iter().next().map(|found| {
+        let mut group = Group {
+            file_ids: vec![source_id],
+            furthest_distance: 0.0,
+        };
+        for neighbor in found.matches {
+            if let Ok(id) = neighbor.key.parse::<i64>() {
+                if id != source_id {
+                    group.file_ids.push(id);
+                    group.furthest_distance =
+                        group.furthest_distance.max(f64::from(neighbor.distance));
+                }
+            }
+        }
+        group
+    }))
+}
+
 /// Group eligible photos using an existing CLIP vector index.
 /// Missing keys are skipped, and only candidates participate in the search.
 pub fn groups_in_index(
@@ -746,6 +775,21 @@ mod tests {
             index.bulk_add(&keys, &vectors).unwrap();
         }
         let candidates = newest_first(&[5, 6, 3, 1, 2, 1, 7, 8, 9, 10]);
+        let matches = super::matches_in_index(&index, 1, 0.04).unwrap().unwrap();
+        // The quantized index can tie the two closest copies.
+        assert_eq!(matches.file_ids.len(), 4);
+        assert_eq!(matches.file_ids[0], 1);
+        assert_eq!(matches.file_ids[3], 3);
+        assert!(matches.file_ids[1..3].contains(&2));
+        assert!(matches.file_ids[1..3].contains(&4));
+        assert!(super::matches_in_index(&index, 7, 0.04).unwrap().is_none());
+        assert_eq!(
+            super::matches_in_index(&index, 1, 0.0001)
+                .unwrap()
+                .unwrap()
+                .file_ids,
+            [1]
+        );
         let people = people(&[(2, &["ada"]), (3, &["ada"]), (10, &["grace"])]);
         for exact in [true, false] {
             let expected = groups(&store, &candidates, &people, 0.04, exact).unwrap();

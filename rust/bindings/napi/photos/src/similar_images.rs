@@ -122,6 +122,7 @@ impl SimilarImagesIndex {
         candidates: Vec<SimilarImageCandidate>,
         max_distance: f64,
         exact: bool,
+        source_id: Option<i64>,
     ) -> Result<AsyncTask<SimilarImagesTask>> {
         let scratch = self.scratch.take().ok_or_else(closed_error)?;
         Ok(AsyncTask::new(SimilarImagesTask {
@@ -129,6 +130,7 @@ impl SimilarImagesIndex {
             candidates,
             max_distance,
             exact,
+            source_id,
         }))
     }
 
@@ -146,6 +148,7 @@ pub struct SimilarImagesTask {
     candidates: Vec<SimilarImageCandidate>,
     max_distance: f64,
     exact: bool,
+    source_id: Option<i64>,
 }
 
 impl Task for SimilarImagesTask {
@@ -154,6 +157,11 @@ impl Task for SimilarImagesTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let scratch = self.scratch.take().ok_or_else(closed_error)?;
+        if let Some(source_id) = self.source_id {
+            let matches = shared::matches_in_index(&scratch.index, source_id, self.max_distance);
+            scratch.close()?;
+            return Ok(matches.map_err(native_error)?.into_iter().collect());
+        }
         let mut people = shared::People::new();
         let candidates = self
             .candidates

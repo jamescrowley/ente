@@ -257,6 +257,7 @@ export class MLWorker {
         id: string,
         candidates: SimilarImagesCandidate[],
         onProgress: (progress: SimilarImagesProgress) => void,
+        sourceID?: number,
     ) {
         if (this.similarScan?.controller.signal.aborted) {
             await this.similarScan.done.catch(() => undefined);
@@ -271,6 +272,7 @@ export class MLWorker {
             candidates,
             controller.signal,
             onProgress,
+            sourceID,
         );
         this.similarScan = { id, controller, done };
         try {

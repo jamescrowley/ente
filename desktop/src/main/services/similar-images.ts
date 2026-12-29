@@ -93,10 +93,12 @@ export const createSimilarImagesScanner = (
         id: string,
         candidates: Candidate[],
         people: MLNative.SimilarImagePersonRecord[],
+        sourceID?: number,
     ) => {
         const scan = getScan(id);
         try {
             if (
+                (sourceID !== undefined && !validFileID(sourceID)) ||
                 !candidates.every(
                     ({ fileId, createdAtMicros }) =>
                         validFileID(fileId) &&
@@ -117,6 +119,7 @@ export const createSimilarImagesScanner = (
                 })),
                 0.04,
                 false,
+                sourceID,
             );
             const groups = await scan.finishing;
             if (scan.cancelled)

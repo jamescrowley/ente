@@ -82,9 +82,10 @@ export const runSimilarImagesScan = async (
     candidates: SimilarImagesCandidate[],
     signal: AbortSignal,
     onProgress: (progress: SimilarImagesProgress) => void,
+    sourceID?: number,
 ): Promise<SimilarImagesScanResult> => {
     const revision = clipIndexRevision();
-    const people = await personRecords();
+    const people = sourceID === undefined ? await personRecords() : [];
     let checked = 0;
     const total = candidates.length;
     signal.throwIfAborted();
@@ -118,11 +119,13 @@ export const runSimilarImagesScan = async (
         onProgress({ phase: "grouping", processed: total, checked, total });
         const groups = await electron.finishSimilarImagesScan(
             id,
-            candidates,
+            sourceID === undefined ? candidates : [],
             people,
+            sourceID,
         );
         signal.throwIfAborted();
-        const currentPeople = await savedCGroups();
+        const currentPeople =
+            sourceID === undefined ? await savedCGroups() : [];
         return {
             groups,
             checked,
