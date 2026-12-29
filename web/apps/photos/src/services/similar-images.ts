@@ -80,17 +80,28 @@ export const reviewFilters = [
 ] as const;
 export type ReviewFilter = (typeof reviewFilters)[number];
 
+export const isReviewWarning = (filter: ReviewFilter) =>
+    filter !== "all" && filter !== "review" && filter !== "unflagged";
+
 export const applicableReviewFilters = (
     group: SimilarImageGroup,
+    onlyWarning = false,
 ): ReviewFilter[] =>
     group.reviewReasons?.length
-        ? ["all", "review", ...group.reviewReasons]
+        ? [
+              "all",
+              "review",
+              ...(onlyWarning && group.reviewReasons.length > 1
+                  ? []
+                  : group.reviewReasons),
+          ]
         : ["all", "unflagged"];
 
 export const matchesReviewFilter = (
     group: SimilarImageGroup,
     filter: ReviewFilter,
-) => applicableReviewFilters(group).includes(filter);
+    onlyWarning = false,
+) => applicableReviewFilters(group, onlyWarning).includes(filter);
 
 type NamedPeopleByFile = ReadonlyMap<number, { id: string; name: string }[]>;
 
@@ -290,20 +301,37 @@ export const findSimilarImagesForFile = async (
     return groups[0]?.fileIds.slice(1).map((id) => byFile.get(id)!.file);
 };
 
+export const matchesAlbumFilter = (
+    group: SimilarImageGroup,
+    included: ReadonlySet<number>,
+) =>
+    !included.size ||
+    group.items.some(({ collectionIDs }) =>
+        collectionIDs.some((id) => included.has(id)),
+    );
+
 export const findSimilarImages = async (
     onProgress: (progress: SimilarImagesProgress) => void,
     signal: AbortSignal,
     format = defaultSimilarImagesFormat,
     sameFilename = false,
+    excludedAlbums?: ReadonlySet<number>,
 ): Promise<SimilarImagesResult> => {
     const byFile = await loadSimilarImagesLibrary();
     signal.throwIfAborted();
     const formats = new Set<string>();
     const candidates: SimilarImagesCandidate[] = [];
     const byName = new Map<string, SimilarImagesCandidate[]>();
-    for (const { file } of byFile.values()) {
+    for (const { file, collectionIDs } of byFile.values()) {
         const ext = imageFormat(file);
         if (ext) formats.add(ext);
+        // Exclude before grouping so a protected photo cannot consume a match
+        // or influence which remaining copy is suggested for removal.
+        if (
+            excludedAlbums &&
+            collectionIDs.some((id) => excludedAlbums.has(id))
+        )
+            continue;
         if (
             format !== "all" &&
             (!ext || (format !== "same" && format !== "ext:" + ext))

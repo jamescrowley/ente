@@ -12,6 +12,8 @@ import {
     filenameDate,
     findSimilarImages,
     formatPhotoTimeSpan,
+    isReviewWarning,
+    matchesAlbumFilter,
     matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
@@ -33,9 +35,14 @@ import {
 } from "@/services/similar-images";
 import {
     Alert,
+    Autocomplete,
     Box,
     Button,
     Checkbox,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogTitle,
     FormControlLabel,
     LinearProgress,
     MenuItem,
@@ -134,8 +141,13 @@ export const SimilarImagesView: React.FC<
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
     const [sameFilename, setSameFilename] = useState(false);
+    const [includedAlbums, setIncludedAlbums] = useState(new Set<number>());
+    const [excludedAlbums, setExcludedAlbums] = useState(new Set<number>());
+    const [showAlbums, setShowAlbums] = useState(false);
     const [downsizedOnly, setDownsizedOnly] = useState(false);
     const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+    const [onlyWarning, setOnlyWarning] = useState(false);
+    const specificWarning = isReviewWarning(reviewFilter);
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState(defaultSimilarImagesFormat);
     const [keeper, setKeeper] = useState<SimilarImagesKeeper>("best");
@@ -204,6 +216,7 @@ export const SimilarImagesView: React.FC<
             controller.signal,
             format,
             sameFilename,
+            excludedAlbums,
         )
             .then((result) => {
                 finished = true;
@@ -223,7 +236,7 @@ export const SimilarImagesView: React.FC<
                 setScan({ status: "failed" });
             });
         return () => controller.abort();
-    }, [enabled, request, user?.id, format, sameFilename]);
+    }, [enabled, request, user?.id, format, sameFilename, excludedAlbums]);
 
     const viewerAllowed =
         enabled && viewer?.files.every(({ id }) => reviewableIDs.has(id));
@@ -257,14 +270,25 @@ export const SimilarImagesView: React.FC<
     const visibleGroups = useMemo(
         () =>
             orderSimilarImageItems(
-                result?.groups.filter((group) =>
-                    group.items.every(({ file }) => reviewableIDs.has(file.id)),
+                result?.groups.filter(
+                    (group) =>
+                        matchesAlbumFilter(group, includedAlbums) &&
+                        group.items.every(({ file }) =>
+                            reviewableIDs.has(file.id),
+                        ),
                 ) ?? [],
                 keeper,
                 namedPeople,
                 downsizedOnly,
             ),
-        [result, reviewableIDs, keeper, namedPeople, downsizedOnly],
+        [
+            result,
+            reviewableIDs,
+            keeper,
+            namedPeople,
+            downsizedOnly,
+            includedAlbums,
+        ],
     );
     const groups = useMemo(
         () =>
@@ -272,22 +296,22 @@ export const SimilarImagesView: React.FC<
                 visibleGroups.filter(
                     (group) =>
                         group.tier === tier &&
-                        matchesReviewFilter(group, reviewFilter),
+                        matchesReviewFilter(group, reviewFilter, onlyWarning),
                 ),
                 sort,
             ),
-        [visibleGroups, tier, sort, reviewFilter],
+        [visibleGroups, tier, sort, reviewFilter, onlyWarning],
     );
     const counts = useMemo(() => {
         const byTier = new Map<SimilarImagesTier, Map<ReviewFilter, number>>();
         for (const level of tiers) byTier.set(level, new Map());
         for (const group of visibleGroups) {
             const counts = byTier.get(group.tier)!;
-            for (const filter of applicableReviewFilters(group))
+            for (const filter of applicableReviewFilters(group, onlyWarning))
                 counts.set(filter, (counts.get(filter) ?? 0) + 1);
         }
         return byTier;
-    }, [visibleGroups]);
+    }, [visibleGroups, onlyWarning]);
     const groupCount = (level: SimilarImagesTier, filter: ReviewFilter) =>
         t("similar_images_groups", {
             count: counts.get(level)?.get(filter) ?? 0,
@@ -623,6 +647,38 @@ export const SimilarImagesView: React.FC<
                             direction="row"
                             sx={{ gap: 1, flexWrap: "wrap" }}
                         >
+                            <Button
+                                variant="outlined"
+                                disabled={removing}
+                                onClick={() => setShowAlbums(true)}
+                            >
+                                {t("filter_albums")}
+                                {includedAlbums.size + excludedAlbums.size >
+                                    0 &&
+                                    ` (${includedAlbums.size + excludedAlbums.size})`}
+                            </Button>
+                            {showAlbums && (
+                                <AlbumFilters
+                                    library={library}
+                                    included={includedAlbums}
+                                    excluded={excludedAlbums}
+                                    onClose={() => setShowAlbums(false)}
+                                    onApply={(include, exclude) => {
+                                        setIncludedAlbums(new Set(include));
+                                        if (
+                                            exclude.length !==
+                                                excludedAlbums.size ||
+                                            exclude.some(
+                                                (id) => !excludedAlbums.has(id),
+                                            )
+                                        ) {
+                                            setExcludedAlbums(new Set(exclude));
+                                            setScan({ status: "loading" });
+                                        }
+                                        setShowAlbums(false);
+                                    }}
+                                />
+                            )}
                             <TextField
                                 select
                                 size="small"
@@ -722,16 +778,31 @@ export const SimilarImagesView: React.FC<
                                 }
                                 label={t("similar_images_downsized_only")}
                             />
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                disabled={!specificWarning}
+                                control={
+                                    <Checkbox
+                                        checked={onlyWarning}
+                                        onChange={(_, checked) =>
+                                            setOnlyWarning(checked)
+                                        }
+                                    />
+                                }
+                                label={t("similar_images_only_warning")}
+                            />
                             <TextField
                                 select
                                 size="small"
                                 label={t("similar_images_review_status")}
                                 value={reviewFilter}
-                                onChange={(event) =>
-                                    setReviewFilter(
-                                        event.target.value as ReviewFilter,
-                                    )
-                                }
+                                onChange={(event) => {
+                                    const filter = event.target
+                                        .value as ReviewFilter;
+                                    setReviewFilter(filter);
+                                    if (!isReviewWarning(filter))
+                                        setOnlyWarning(false);
+                                }}
                                 sx={{ minWidth: 245 }}
                             >
                                 {reviewFilters.map((value) => (
@@ -809,9 +880,7 @@ export const SimilarImagesView: React.FC<
                             <Button
                                 disabled={stale || !groups.length}
                                 title={
-                                    reviewFilter !== "all" &&
-                                    reviewFilter !== "review" &&
-                                    reviewFilter !== "unflagged"
+                                    specificWarning
                                         ? t(
                                               "similar_images_select_suggested_warning",
                                               {
@@ -861,6 +930,74 @@ export const SimilarImagesView: React.FC<
                 />
             )}
         </Stack>
+    );
+};
+
+const AlbumFilters: React.FC<{
+    library: GallerySectionProps["library"];
+    included: ReadonlySet<number>;
+    excluded: ReadonlySet<number>;
+    onClose: () => void;
+    onApply: (included: number[], excluded: number[]) => void;
+}> = ({ library, included, excluded, onClose, onApply }) => {
+    const [include, setInclude] = useState([...included]);
+    const [exclude, setExclude] = useState([...excluded]);
+    const name = (id: number) =>
+        library.collectionNameByID.get(id) ?? String(id);
+    const options = library.collections
+        .filter(
+            ({ id, type }) =>
+                (type === "album" || type === "folder") &&
+                !library.hiddenCollectionIDs.has(id),
+        )
+        .map(({ id }) => id)
+        .sort((a, b) => name(a).localeCompare(name(b)));
+    return (
+        <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+            <DialogTitle>{t("filter_albums")}</DialogTitle>
+            <DialogContent>
+                <Stack sx={{ gap: 2, pt: 1 }}>
+                    {[
+                        {
+                            label: "similar_images_in_albums",
+                            hint: "similar_images_in_albums_hint",
+                            value: include,
+                            change: setInclude,
+                        },
+                        {
+                            label: "similar_images_exclude_albums",
+                            hint: "similar_images_exclude_albums_hint",
+                            value: exclude,
+                            change: setExclude,
+                        },
+                    ].map(({ label, hint, value, change }) => (
+                        <Autocomplete
+                            key={label}
+                            multiple
+                            disableCloseOnSelect
+                            options={options}
+                            getOptionLabel={name}
+                            getOptionKey={(id) => id}
+                            value={value}
+                            onChange={(_, ids) => change(ids)}
+                            renderInput={(params) => (
+                                <TextField
+                                    {...params}
+                                    label={t(label)}
+                                    helperText={t(hint)}
+                                />
+                            )}
+                        />
+                    ))}
+                </Stack>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={onClose}>{t("cancel")}</Button>
+                <Button onClick={() => onApply(include, exclude)}>
+                    {t("done")}
+                </Button>
+            </DialogActions>
+        </Dialog>
     );
 };
 

@@ -12,6 +12,7 @@ import {
     findSimilarImages,
     findSimilarImagesForFile,
     formatPhotoTimeSpan,
+    matchesAlbumFilter,
     matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
@@ -146,6 +147,45 @@ test("snapshot considers hidden memberships, trash, ownership, type and all albu
     });
     expect(result.get(8)?.trashSourceCollectionID).toBeUndefined();
     expect(result.get(9)?.trashSourceCollectionID).toBeUndefined();
+});
+
+test("album filters keep cross-album matches and exclude every membership before grouping", async () => {
+    savedCollections.mockResolvedValueOnce([
+        ...collections,
+        album(5),
+        album(6),
+    ]);
+    savedFiles.mockResolvedValueOnce([
+        file(1, 1),
+        file(1, 5),
+        file(2, 1),
+        file(2, 6),
+        file(3, 5),
+    ]);
+    savedTrash.mockResolvedValueOnce(new Set());
+    scan.mockResolvedValueOnce({
+        groups: [{ fileIds: [3, 1], tier: "close", furthestDistance: 0 }],
+        checked: 2,
+        stale: false,
+    });
+    const result = await findSimilarImages(
+        vi.fn(),
+        new AbortController().signal,
+        "all",
+        false,
+        new Set([6]),
+    );
+    expect(scan).toHaveBeenLastCalledWith(
+        [3, 1].map((fileId) => ({ fileId, createdAtMicros: fileId * 1000 })),
+        expect.any(Function),
+        expect.any(AbortSignal),
+    );
+    const group = result.groups[0]!;
+    expect(group.items.map(({ file }) => file.id).sort()).toEqual([1, 3]);
+    expect(matchesAlbumFilter(group, new Set([1]))).toBe(true);
+    expect(matchesAlbumFilter(group, new Set([6, 5]))).toBe(true);
+    expect(matchesAlbumFilter(group, new Set([6]))).toBe(false);
+    expect(matchesAlbumFilter(group, new Set())).toBe(true);
 });
 
 test("scan passes eligible unique candidates and uses returned tiers, actual sizes and coverage", async () => {
@@ -1151,4 +1191,18 @@ test("review filters include every matching warning and separate unflagged group
     expect(matchesReviewFilter(flagged, "conflict")).toBe(true);
     expect(matchesReviewFilter(flagged, "location")).toBe(false);
     expect(matchesReviewFilter(flagged, "all")).toBe(true);
+});
+
+test("only this warning excludes groups with additional warnings", () => {
+    const clean = rank([file(1, 1), file(2, 1)]);
+    const dates: SimilarImageGroup = { ...clean, reviewReasons: ["conflict"] };
+    const mixed: SimilarImageGroup = {
+        ...clean,
+        reviewReasons: ["conflict", "location"],
+    };
+    expect(matchesReviewFilter(dates, "conflict", true)).toBe(true);
+    expect(matchesReviewFilter(mixed, "conflict", true)).toBe(false);
+    expect(matchesReviewFilter(mixed, "location", true)).toBe(false);
+    expect(matchesReviewFilter(mixed, "review", true)).toBe(true);
+    expect(matchesReviewFilter(clean, "unflagged", true)).toBe(true);
 });
