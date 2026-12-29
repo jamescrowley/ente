@@ -370,7 +370,7 @@ export const recordedPhotoDate = (file: EnteFile) => {
 
 // Match the timestamped export format against the stored instant, allowing
 // for timezone offsets without assuming the viewer's current timezone.
-const filenameDate = (file: EnteFile) => {
+export const filenameDate = (file: EnteFile) => {
     const match =
         /^(\d{4})_(\d{2})_(\d{2})__(\d{2})_(\d{2})_(\d{2})_\d+\.jpe?g$/i.exec(
             file.metadata.title,
@@ -552,8 +552,9 @@ const hasCorroboratedExportTime = (file: EnteFile, keeper: EnteFile) => {
     );
 };
 
-// Compare nearby points in metres so GPS precision and rounding boundaries
-// don't determine whether a copy needs review.
+// GPS readings can drift between consecutive shots from the same position.
+const locationToleranceMetres = 30;
+
 const sameLocation = (a: Location, b: Location) => {
     const radians = Math.PI / 180;
     const meanLatitude = ((a.latitude + b.latitude) / 2) * radians;
@@ -561,7 +562,8 @@ const sameLocation = (a: Location, b: Location) => {
     const east =
         Math.min(longitudeGap, 360 - longitudeGap) * Math.cos(meanLatitude);
     const north = a.latitude - b.latitude;
-    return Math.hypot(north, east) * radians * 6371000 <= 1;
+    const distanceMetres = Math.hypot(north, east) * radians * 6371000;
+    return distanceMetres <= locationToleranceMetres;
 };
 
 // Some cameras save the original JPEG or RAW path as the image description.
@@ -576,8 +578,7 @@ const aspectRatio = (file: EnteFile) => {
     return w && h && w > 0 && h > 0 ? w / h : undefined;
 };
 
-// Focus on substantial reductions in both dimensions. A small tolerance
-// accommodates rounding to whole pixels when a copy is resized.
+// Compare total pixels and allow for rounding when a copy is resized.
 const downsizedCopies = (items: SimilarImageItem[]) => {
     const ids = new Set<number>();
     const keeper = items[0]?.file;
@@ -589,7 +590,7 @@ const downsizedCopies = (items: SimilarImageItem[]) => {
         if (!canSuggestRemoval(item)) continue;
         const { w, h } = item.file.pubMagicMetadata?.data ?? {};
         if (!w || !h || w <= 0 || h <= 0) continue;
-        if (w * 2 > original.w || h * 2 > original.h) continue;
+        if (w * h * 2 > original.w * original.h) continue;
         const copyRatio = w / h;
         if (Math.max(ratio, copyRatio) <= 1.01 * Math.min(ratio, copyRatio))
             ids.add(item.file.id);

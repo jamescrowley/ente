@@ -9,6 +9,7 @@ import {
 import {
     applicableReviewFilters,
     defaultSimilarImagesFormat,
+    filenameDate,
     findSimilarImages,
     formatPhotoTimeSpan,
     matchesReviewFilter,
@@ -1038,6 +1039,11 @@ const SimilarImageTile: React.FC<{
 }> = ({ item, missingPeople, checked, disabled, onToggle, onOpen }) => {
     const name = fileFileName(item.file);
     const photoDate = recordedPhotoDate(item.file);
+    const filenameTime = photoDate ? undefined : filenameDate(item.file);
+    // The parser encodes the filename's clock as UTC for comparison. Display
+    // those same calendar fields without shifting them to the viewer's zone.
+    const namedDate =
+        filenameTime === undefined ? undefined : new Date(filenameTime);
     const offset = item.file.pubMagicMetadata?.data.offsetTime;
     const details = [name];
     const { w, h } = item.file.pubMagicMetadata?.data ?? {};
@@ -1047,6 +1053,12 @@ const SimilarImageTile: React.FC<{
             ? `UTC${offset === "Z" ? "+00:00" : offset}`
             : t("similar_images_no_offset");
         details.push(`${photoDate.toLocaleString()} · ${zone}`);
+    } else if (namedDate) {
+        details.push(
+            t("similar_images_filename_date", {
+                date: namedDate.toLocaleString(undefined, { timeZone: "UTC" }),
+            }),
+        );
     }
     if (missingPeople?.length)
         details.push(
@@ -1082,6 +1094,16 @@ const SimilarImageTile: React.FC<{
                             <Typography variant="small" noWrap>
                                 {photoDate.toLocaleDateString()}
                                 {offset && ` · ${offset}`}
+                            </Typography>
+                        )}
+                        {namedDate && (
+                            <Typography variant="small" noWrap>
+                                {t("similar_images_filename_date", {
+                                    date: namedDate.toLocaleDateString(
+                                        undefined,
+                                        { timeZone: "UTC" },
+                                    ),
+                                })}
                             </Typography>
                         )}
                         <Typography variant="small" noWrap>

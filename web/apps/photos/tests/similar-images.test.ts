@@ -8,9 +8,10 @@ import {
     planSimilarImageRemoval,
 } from "../src/services/similar-image-removal";
 import {
+    filenameDate,
     findSimilarImages,
-    formatPhotoTimeSpan,
     findSimilarImagesForFile,
+    formatPhotoTimeSpan,
     matchesReviewFilter,
     namedPeopleByFile,
     orderSimilarImageItems,
@@ -116,7 +117,6 @@ const files = [
     file(10, 99),
 ];
 
-test("snapshot considers hidden memberships, trash, ownership, type and all album associations", () => {
 test("viewer lookup searches eligible library photos and preserves nearest-first order", async () => {
     savedFiles.mockResolvedValueOnce(files);
     savedCollections.mockResolvedValueOnce(collections);
@@ -136,6 +136,7 @@ test("viewer lookup searches eligible library photos and preserves nearest-first
     );
 });
 
+test("snapshot considers hidden memberships, trash, ownership, type and all album associations", () => {
     const result = similarImagesSnapshot(1, collections, files, new Set([6]));
     expect([...result.keys()]).toEqual([1, 2, 7, 8, 9]);
     expect(result.get(1)).toMatchObject({
@@ -372,7 +373,7 @@ test("downsized only hides groups with no eligible reduction and preserves metad
         data: { w: 4000, h: 3000 },
     } as EnteFile["pubMagicMetadata"];
     copy.pubMagicMetadata = {
-        data: { w: 2200, h: 1650 },
+        data: { w: 2828, h: 2122 },
     } as EnteFile["pubMagicMetadata"];
     const filter = () =>
         orderSimilarImageItems(
@@ -382,6 +383,8 @@ test("downsized only hides groups with no eligible reduction and preserves metad
             true,
         );
     expect(filter()).toEqual([]);
+    copy.pubMagicMetadata!.data.h = 2121;
+    expect(suggestedSimilarImageSelection(filter())).toEqual(new Set([2]));
     copy.pubMagicMetadata!.data.w = 1080;
     copy.pubMagicMetadata!.data.h = 1080;
     expect(filter()).toEqual([]);
@@ -393,6 +396,27 @@ test("downsized only hides groups with no eligible reduction and preserves metad
     expect(toggleSimilarImageSelection(new Set(), groups[0]!, 2)).toEqual(
         new Set([2]),
     );
+});
+
+test("the Thailand Facebook copy qualifies at 49.6% of the original pixel count", () => {
+    const original = file(1, 1, 2112675);
+    original.metadata.title = "IMG_2712.JPG";
+    original.pubMagicMetadata = {
+        data: { w: 1704, h: 2272, dateTime: "2006-03-17T05:03:05.000" },
+    } as EnteFile["pubMagicMetadata"];
+    const copy = file(2, 1, 603341);
+    copy.metadata.title = "2012_12_27__09_44_30_10100376860770159.jpg";
+    copy.metadata.creationTime = Date.parse("2012-12-26T22:44:30Z") * 1000;
+    copy.pubMagicMetadata = {
+        data: { w: 1200, h: 1600 },
+    } as EnteFile["pubMagicMetadata"];
+    const groups = orderSimilarImageItems(
+        [rank([original, copy])],
+        "best",
+        undefined,
+        true,
+    );
+    expect(suggestedSimilarImageSelection(groups)).toEqual(new Set([copy.id]));
 });
 
 test("larger GoPro JPEG ranks first, but a saved date on the smaller copy requires review", () => {
@@ -413,6 +437,37 @@ test("larger GoPro JPEG ranks first, but a saved date on the smaller copy requir
     expect(
         suggestedSimilarImageSelection([group], new Map([[1, new Set([2])]])),
     ).toEqual(new Set([2]));
+});
+
+test("the Croatia Facebook copy qualifies as downsized with a filename date only", () => {
+    const original = file(1, 1, 2525351);
+    original.metadata.title = "DSC_0628.jpg";
+    original.pubMagicMetadata = {
+        data: {
+            w: 2592,
+            h: 3872,
+            dateTime: "2007-10-22T17:04:20.600",
+            offsetTime: "+01:00",
+        },
+    } as EnteFile["pubMagicMetadata"];
+    const copy = file(2, 1, 998042);
+    copy.metadata.title = "2012_12_27__09_42_30_10100376843170429.jpg";
+    copy.metadata.creationTime = Date.parse("2012-12-26T22:42:30Z") * 1000;
+    copy.pubMagicMetadata = {
+        data: { w: 1371, h: 2048 },
+    } as EnteFile["pubMagicMetadata"];
+    const groups = orderSimilarImageItems(
+        [rank([original, copy])],
+        "best",
+        undefined,
+        true,
+    );
+    expect(groups[0]!.reviewReasons).toEqual([]);
+    expect(suggestedSimilarImageSelection(groups)).toEqual(new Set([2]));
+    expect(recordedPhotoDate(copy)).toBeUndefined();
+    expect(filenameDate(copy)).toBe(Date.parse("2012-12-27T09:42:30Z"));
+    copy.metadata.creationTime += 1000000;
+    expect(filenameDate(copy)).toBeUndefined();
 });
 
 test("a corroborated Facebook filename wins a near tie in JPEG sizes", () => {
@@ -586,7 +641,24 @@ test("nearby GPS coordinates match across rounding boundaries, but distinct loca
     const group = rank([keeper, copy]);
     expect(group.reviewReasons).toEqual([]);
     expect(suggestedSimilarImageSelection([group])).toEqual(new Set([2]));
-    copy.metadata.latitude += 0.00002;
+    copy.metadata.latitude += 0.0003;
+    expect(rank([keeper, copy]).reviewReasons).toEqual(["location"]);
+});
+
+test("GPS drift of 28.6 metres between nearby shots preserves the location", () => {
+    const keeper = file(1, 1, 500);
+    const copy = file(2, 1);
+    keeper.metadata.latitude = -45.0279975;
+    keeper.metadata.longitude = 168.01104222222222;
+    copy.metadata.latitude = -45.02825;
+    copy.metadata.longitude = 168.0111122222222;
+    const group = rank([keeper, copy]);
+    expect(group.reviewReasons).toEqual([]);
+    expect(suggestedSimilarImageSelection([group])).toEqual(new Set([2]));
+    expect(
+        reviewDetails(group.items, new Map(), new Set([1])).reviewReasons,
+    ).toEqual([]);
+    copy.metadata.latitude = -45.02827;
     expect(rank([keeper, copy]).reviewReasons).toEqual(["location"]);
 });
 
