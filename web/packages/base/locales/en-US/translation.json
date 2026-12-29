@@ -921,6 +921,7 @@
     "similar_images_removal_trash": "Could not confirm the entire move to Trash. Check Trash and refresh before trying again.",
     "similar_images_removal_sync": "Could not sync your library. Check your connection and refresh before trying again.",
     "similar_images_select_suggested": "Select suggested",
+    "similar_images_select_suggested_warning": "Select suggested copies in groups whose only warning is “{{warning}}”.",
     "similar_images_group_count_one": "{{count, number}} image",
     "similar_images_group_count_other": "{{count, number}} images",
     "similar_images_unknown_size": "Unknown size",

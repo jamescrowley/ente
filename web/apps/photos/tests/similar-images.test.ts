@@ -14,6 +14,7 @@ import {
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    resetSimilarImageSelection,
     reviewDetails,
     sameReviewLibrary,
     similarImageSelectionSummary,
@@ -979,6 +980,69 @@ test("same-time RAW frames up to two numbers apart with distinct hashes need rev
     next!.metadata.creationTime = first!.metadata.creationTime;
     next!.metadata.title = "DSC02222.jpg";
     expect(rank([first!, next!]).reviewReasons).toEqual([]);
+});
+
+test("Select suggested bypasses only the filtered warning for visible groups", () => {
+    const keeper = file(1, 1, 500);
+    const copy = file(2, 1);
+    keeper.pubMagicMetadata = {
+        data: { dateTime: "2020-01-01T12:00:00" },
+    } as EnteFile["pubMagicMetadata"];
+    copy.pubMagicMetadata = {
+        data: { dateTime: "2020-01-02T12:00:00" },
+    } as EnteFile["pubMagicMetadata"];
+    const favorite = file(3, 3);
+    favorite.pubMagicMetadata = keeper.pubMagicMetadata;
+    const dates = rank([keeper, file(1, 3), copy, favorite, file(4, 4)]);
+    expect(dates.reviewReasons).toEqual(["conflict"]);
+    const mixed = {
+        ...dates,
+        id: 2,
+        reviewReasons: ["conflict", "caption"],
+    } satisfies SimilarImageGroup;
+    const visible = [dates, mixed];
+    const previous = new Map([[3, new Set([7])]]);
+    expect(suggestedSimilarImageSelection(visible, previous)).toEqual(
+        new Set(),
+    );
+    const overrides = resetSimilarImageSelection(visible, previous, "conflict");
+    expect(overrides.get(3)).toEqual(new Set([7]));
+    expect(suggestedSimilarImageSelection([dates], overrides)).toEqual(
+        new Set([2]),
+    );
+    expect(suggestedSimilarImageSelection([mixed], overrides)).toEqual(
+        new Set(),
+    );
+    expect(
+        reviewDetails(dates.items, new Map(), overrides.get(dates.id))
+            .reviewReasons,
+    ).toEqual(["conflict"]);
+    for (const filter of ["all", "review"] as const) {
+        const reset = resetSimilarImageSelection(visible, overrides, filter);
+        expect(suggestedSimilarImageSelection(visible, reset)).toEqual(
+            new Set(),
+        );
+    }
+    expect(
+        suggestedSimilarImageSelection(
+            visible,
+            resetSimilarImageSelection(visible, overrides),
+        ),
+    ).toEqual(new Set());
+});
+
+test("filtered suggestions keep the downsized-only restriction", () => {
+    const group = rank([file(1, 1, 500), file(2, 1), file(3, 1)]);
+    group.reviewReasons = ["conflict"];
+    group.downsizedIDs = new Set([2]);
+    const overrides = resetSimilarImageSelection(
+        [group],
+        new Map(),
+        "conflict",
+    );
+    expect(suggestedSimilarImageSelection([group], overrides)).toEqual(
+        new Set([2]),
+    );
 });
 
 test("review filters include every matching warning and separate unflagged groups", () => {

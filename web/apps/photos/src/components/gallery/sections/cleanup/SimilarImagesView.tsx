@@ -15,6 +15,7 @@ import {
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    resetSimilarImageSelection,
     reviewDetails,
     reviewFilters,
     sameReviewLibrary,
@@ -436,14 +437,13 @@ export const SimilarImagesView: React.FC<
         });
     };
     const resetSelection = (suggested: boolean) => {
-        setOverrides((previous) => {
-            const next = new Map(previous);
-            for (const group of groups) {
-                if (suggested) next.delete(group.id);
-                else next.set(group.id, new Set());
-            }
-            return next;
-        });
+        setOverrides((previous) =>
+            resetSimilarImageSelection(
+                groups,
+                previous,
+                suggested ? reviewFilter : undefined,
+            ),
+        );
     };
 
     return (
@@ -807,6 +807,21 @@ export const SimilarImagesView: React.FC<
                         >
                             <Button
                                 disabled={stale || !groups.length}
+                                title={
+                                    reviewFilter !== "all" &&
+                                    reviewFilter !== "review" &&
+                                    reviewFilter !== "unflagged"
+                                        ? t(
+                                              "similar_images_select_suggested_warning",
+                                              {
+                                                  warning:
+                                                      reviewFilterLabel(
+                                                          reviewFilter,
+                                                      ),
+                                              },
+                                          )
+                                        : undefined
+                                }
                                 onClick={() => resetSelection(true)}
                             >
                                 {t("similar_images_select_suggested")}

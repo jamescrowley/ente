@@ -768,25 +768,50 @@ export const sortSimilarImageGroups = (
         return difference || b.newest - a.newest || a.id - b.id;
     });
 
+const suggestedFileIDs = (
+    group: SimilarImageGroup,
+    ignoredWarning?: ReviewFilter,
+) => {
+    if (group.reviewReasons?.some((reason) => reason !== ignoredWarning))
+        return [];
+    if (group.downsizedIDs) return [...group.downsizedIDs];
+    return group.items
+        .slice(1)
+        .filter(canSuggestRemoval)
+        .map(({ file }) => file.id);
+};
+
+// Only an explicit button press can override a warning. Keep those choices
+// scoped to the visible groups, just like individual checkbox changes.
+export const resetSimilarImageSelection = (
+    groups: SimilarImageGroup[],
+    previous: ReadonlyMap<number, Set<number>>,
+    suggestFor?: ReviewFilter,
+) => {
+    const next = new Map(previous);
+    for (const group of groups) {
+        if (!suggestFor) next.set(group.id, new Set());
+        else if (group.reviewReasons?.some((reason) => reason === suggestFor))
+            next.set(group.id, new Set(suggestedFileIDs(group, suggestFor)));
+        else next.delete(group.id);
+    }
+    return next;
+};
+
 export const suggestedSimilarImageSelection = (
     groups: SimilarImageGroup[],
     overrides: ReadonlyMap<number, Set<number>> = new Map(),
 ) =>
     new Set(
-        groups.flatMap(({ id, items, reviewReasons, downsizedIDs }) =>
-            overrides.has(id)
-                ? [...overrides.get(id)!].filter(
-                      (fileID) => !downsizedIDs || downsizedIDs.has(fileID),
-                  )
-                : reviewReasons?.length
-                  ? []
-                  : downsizedIDs
-                    ? [...downsizedIDs]
-                    : items
-                          .slice(1)
-                          .filter(canSuggestRemoval)
-                          .map(({ file }) => file.id),
-        ),
+        groups.flatMap((group) => {
+            const override = overrides.get(group.id);
+            if (override)
+                return [...override].filter(
+                    (fileID) =>
+                        !group.downsizedIDs || group.downsizedIDs.has(fileID),
+                );
+            return suggestedFileIDs(group);
+        }),
     );
 
 export const toggleSimilarImageSelection = (
