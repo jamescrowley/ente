@@ -15,6 +15,7 @@ import {
     namedPeopleByFile,
     orderSimilarImageItems,
     recordedPhotoDate,
+    resetSimilarImageSelection,
     reviewDetails,
     reviewFilters,
     sameReviewLibrary,
@@ -81,6 +82,18 @@ const reviewFilterLabel = (filter: ReviewFilter) => {
     return t(`similar_images_review_${filter}`);
 };
 
+const peopleWarning = (
+    missingPeople: NonNullable<SimilarImageGroup["missingPeople"]>,
+) =>
+    missingPeople
+        .map(({ fileName, names }) =>
+            t("similar_images_review_people_detail", {
+                names: names.join(", "),
+                fileName,
+            }),
+        )
+        .join(" · ");
+
 const tiers = ["close", "similar", "related"] as const;
 const tierLabel = (tier: SimilarImagesTier) => {
     switch (tier) {
@@ -120,6 +133,7 @@ export const SimilarImagesView: React.FC<
     const [request, setRequest] = useState(0);
     const [tier, setTier] = useState<SimilarImagesTier>("close");
     const [sameFilename, setSameFilename] = useState(false);
+    const [downsizedOnly, setDownsizedOnly] = useState(false);
     const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
     const [sort, setSort] = useState<SimilarImagesSort>("size");
     const [format, setFormat] = useState(defaultSimilarImagesFormat);
@@ -247,8 +261,9 @@ export const SimilarImagesView: React.FC<
                 ) ?? [],
                 keeper,
                 namedPeople,
+                downsizedOnly,
             ),
-        [result, reviewableIDs, keeper, namedPeople],
+        [result, reviewableIDs, keeper, namedPeople, downsizedOnly],
     );
     const groups = useMemo(
         () =>
@@ -320,16 +335,13 @@ export const SimilarImagesView: React.FC<
             return;
         }
         const shared = plan.sharedAlbums.size > 0;
-        const risks = new Set(
-            plan.replacements.flatMap(
-                ({ retained, removed }) =>
-                    reviewDetails(
-                        [...retained, ...removed],
-                        namedPeople,
-                        selected,
-                    ).reviewReasons,
-            ),
+        const reviews = plan.replacements.map(({ retained, removed }) =>
+            reviewDetails([...retained, ...removed], namedPeople, selected),
         );
+        const risks = new Set(
+            reviews.flatMap((review) => review.reviewReasons),
+        );
+        const missingPeople = reviews.flatMap((review) => review.missingPeople);
         showMiniDialog({
             kind: "warning",
             nonReplaceable: true,
@@ -356,6 +368,18 @@ export const SimilarImagesView: React.FC<
                                         : t(`similar_images_review_${reason}`),
                                 )
                                 .join(" · ")}
+                        </Typography>
+                    )}
+                    {missingPeople.length > 0 && (
+                        <Typography
+                            color="warning.main"
+                            sx={{
+                                overflowWrap: "anywhere",
+                                maxHeight: 120,
+                                overflowY: "auto",
+                            }}
+                        >
+                            {peopleWarning(missingPeople)}
                         </Typography>
                     )}
                     {shared && (
@@ -413,14 +437,13 @@ export const SimilarImagesView: React.FC<
         });
     };
     const resetSelection = (suggested: boolean) => {
-        setOverrides((previous) => {
-            const next = new Map(previous);
-            for (const group of groups) {
-                if (suggested) next.delete(group.id);
-                else next.set(group.id, new Set());
-            }
-            return next;
-        });
+        setOverrides((previous) =>
+            resetSimilarImageSelection(
+                groups,
+                previous,
+                suggested ? reviewFilter : undefined,
+            ),
+        );
     };
 
     return (
@@ -685,6 +708,19 @@ export const SimilarImagesView: React.FC<
                                 }
                                 label={t("similar_images_same_filename")}
                             />
+                            <FormControlLabel
+                                sx={{ m: 0 }}
+                                control={
+                                    <Checkbox
+                                        checked={downsizedOnly}
+                                        onChange={(_, checked) => {
+                                            setDownsizedOnly(checked);
+                                            setOverrides(new Map());
+                                        }}
+                                    />
+                                }
+                                label={t("similar_images_downsized_only")}
+                            />
                             <TextField
                                 select
                                 size="small"
@@ -758,7 +794,11 @@ export const SimilarImagesView: React.FC<
                                 variant="small"
                                 sx={{ color: "text.muted" }}
                             >
-                                {t("similar_images_removal_hint")}
+                                {t(
+                                    downsizedOnly
+                                        ? "similar_images_downsized_hint"
+                                        : "similar_images_removal_hint",
+                                )}
                             </Typography>
                         </Stack>
                         <Stack
@@ -767,6 +807,21 @@ export const SimilarImagesView: React.FC<
                         >
                             <Button
                                 disabled={stale || !groups.length}
+                                title={
+                                    reviewFilter !== "all" &&
+                                    reviewFilter !== "review" &&
+                                    reviewFilter !== "unflagged"
+                                        ? t(
+                                              "similar_images_select_suggested_warning",
+                                              {
+                                                  warning:
+                                                      reviewFilterLabel(
+                                                          reviewFilter,
+                                                      ),
+                                              },
+                                          )
+                                        : undefined
+                                }
                                 onClick={() => resetSelection(true)}
                             >
                                 {t("similar_images_select_suggested")}
@@ -887,6 +942,8 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
     const group = data.groups[index]!;
     const labels = group.reviewReasons
         ?.map((reason) => {
+            if (reason === "people" && group.missingPeople?.length)
+                return peopleWarning(group.missingPeople);
             if (reason === "offset" && group.missingOffset)
                 return t("similar_images_review_missing_offset");
             if (reason === "conflict" && group.dateSpanMs)
@@ -943,9 +1000,16 @@ const GroupRow: React.FC<ListChildComponentProps<GroupListData>> = ({
                     <SimilarImageTile
                         key={item.file.id}
                         item={item}
+                        missingPeople={
+                            group.missingPeople?.find(
+                                ({ fileID }) => fileID === item.file.id,
+                            )?.names
+                        }
                         checked={data.selected.has(item.file.id)}
                         disabled={
                             data.stale ||
+                            (group.downsizedIDs !== undefined &&
+                                !group.downsizedIDs.has(item.file.id)) ||
                             item.trashSourceCollectionID === undefined ||
                             (retained === 1 && !data.selected.has(item.file.id))
                         }
@@ -966,14 +1030,30 @@ const PreviewTile = styled(BaseTileButton)({
 
 const SimilarImageTile: React.FC<{
     item: SimilarImageItem;
+    missingPeople?: string[];
     checked: boolean;
     disabled: boolean;
     onToggle: () => void;
     onOpen: () => void;
-}> = ({ item, checked, disabled, onToggle, onOpen }) => {
+}> = ({ item, missingPeople, checked, disabled, onToggle, onOpen }) => {
     const name = fileFileName(item.file);
     const photoDate = recordedPhotoDate(item.file);
     const offset = item.file.pubMagicMetadata?.data.offsetTime;
+    const details = [name];
+    const { w, h } = item.file.pubMagicMetadata?.data ?? {};
+    if (w && h) details.push(`${w} × ${h}`);
+    if (photoDate) {
+        const zone = offset
+            ? `UTC${offset === "Z" ? "+00:00" : offset}`
+            : t("similar_images_no_offset");
+        details.push(`${photoDate.toLocaleString()} · ${zone}`);
+    }
+    if (missingPeople?.length)
+        details.push(
+            t("similar_images_review_people") +
+                " · " +
+                missingPeople.join(", "),
+        );
     return (
         <Box
             sx={{
@@ -984,11 +1064,7 @@ const SimilarImageTile: React.FC<{
                 outline: checked ? "2px solid" : undefined,
                 outlineColor: "accent.main",
             }}
-            title={
-                photoDate
-                    ? `${name}\n${photoDate.toLocaleString()} · ${offset ? `UTC${offset === "Z" ? "+00:00" : offset}` : t("similar_images_no_offset")}`
-                    : name
-            }
+            title={details.join("\n")}
         >
             <ItemCard
                 TileComponent={PreviewTile}
