@@ -1752,7 +1752,10 @@ export class FileViewerPhotoSwipe<
                         break;
                 }
             } else if (e.metaKey || e.ctrlKey) {
-                if (lkey == "c") cb = handleCopy;
+                // The pinned Details panel stays open alongside the viewer.
+                // Leave selected text to the browser's native copy action.
+                if (lkey == "c" && !window.getSelection()?.toString())
+                    cb = handleCopy;
             } else {
                 switch (key) {
                     case " ":
