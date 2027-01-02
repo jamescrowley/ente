@@ -11,7 +11,7 @@ thiserror.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]
-ente-core = { workspace = true, default-features = false }
+ente-core = { path = "../../../crates/core", default-features = false }
 
 [lints]
 workspace = true
