@@ -600,6 +600,8 @@ interface SuggestionsDialogState {
     showChoices: boolean;
     choices: SCItem[];
     suggestions: SCItem[];
+    extraMatches: SCItem[];
+    comparison?: PersonSuggestionsAndChoices["comparison"];
     updates: PersonSuggestionUpdates;
 }
 
@@ -625,6 +627,7 @@ const initialSuggestionsDialogState: SuggestionsDialogState = {
     showChoices: false,
     choices: [],
     suggestions: [],
+    extraMatches: [],
     updates: new Map(),
 };
 
@@ -652,6 +655,8 @@ const suggestionsDialogReducer: React.Reducer<
                 activity: undefined,
                 choices: action.suggestionsAndChoices.choices,
                 suggestions: action.suggestionsAndChoices.suggestions,
+                extraMatches: action.suggestionsAndChoices.extraMatches,
+                comparison: action.suggestionsAndChoices.comparison,
             };
         case "updateItem": {
             const updates = new Map(state.updates);
@@ -703,6 +708,7 @@ export const SuggestionsDialog: React.FC<SuggestionsDialogProps> = ({
 
     const isSmallWidth = useIsSmallWidth();
 
+    const [showExtra, setShowExtra] = useState(false);
     const hasUnsavedChanges = state.updates.size > 0;
 
     const resetPersonAndClose = () => {
@@ -716,6 +722,7 @@ export const SuggestionsDialog: React.FC<SuggestionsDialogProps> = ({
         const personID = person.id;
         if (person.id == state.personID) return;
 
+        setShowExtra(false);
         dispatch({ type: "fetch", personID });
 
         const go = async () => {
@@ -854,8 +861,26 @@ export const SuggestionsDialog: React.FC<SuggestionsDialogProps> = ({
                     </IconButton>
                 </Stack>
             </SpacedRow>
+            {!state.showChoices && !state.activity && !state.fetchFailed && (
+                <ToggleButtonGroup
+                    exclusive
+                    size="small"
+                    value={showExtra}
+                    onChange={(_, value: boolean | null) => {
+                        if (value !== null) setShowExtra(value);
+                    }}
+                    sx={{ mx: "20px", mb: 1 }}
+                >
+                    <ToggleButton value={false}>
+                        Suggestions ({state.suggestions.length})
+                    </ToggleButton>
+                    <ToggleButton value={true}>
+                        Extra matches ({state.extraMatches.length})
+                    </ToggleButton>
+                </ToggleButtonGroup>
+            )}
             <DialogContent
-                key={`${state.showChoices}`}
+                key={`${state.showChoices}-${showExtra}`}
                 sx={{
                     display: "flex",
                     flex: isSmallWidth ? "1 1 auto" : "0 1 auto",
@@ -879,6 +904,37 @@ export const SuggestionsDialog: React.FC<SuggestionsDialogProps> = ({
                         updates={state.updates}
                         onUpdateItem={handleUpdateItem}
                     />
+                ) : showExtra ? (
+                    <Stack sx={{ width: "100%", gap: 1 }}>
+                        <Typography variant="body" color="text.muted">
+                            {state.comparison?.groups
+                                ? `${state.comparison.groups} reference groups · ${state.comparison.overlap} already suggested`
+                                : "No reference groups formed. A cluster needs at least six usable faces."}
+                            {state.comparison?.bestRemaining !== undefined && (
+                                <>
+                                    <br />
+                                    Best outside Suggestions{" "}
+                                    {state.comparison.bestRemaining.toFixed(
+                                        3,
+                                    )}{" "}
+                                    · Required{" "}
+                                    {state.comparison.threshold.toFixed(2)}
+                                </>
+                            )}
+                        </Typography>
+                        {state.extraMatches.length ? (
+                            <SuggestionOrChoiceList
+                                items={state.extraMatches}
+                                updates={state.updates}
+                                onUpdateItem={handleUpdateItem}
+                                readOnly
+                            />
+                        ) : (
+                            <CenteredFill sx={{ minHeight: 200 }}>
+                                No extra matches
+                            </CenteredFill>
+                        )}
+                    </Stack>
                 ) : state.suggestions.length == 0 ? (
                     <CenteredFill sx={{ minHeight: 200 }}>
                         <Typography
@@ -909,7 +965,9 @@ export const SuggestionsDialog: React.FC<SuggestionsDialogProps> = ({
                 </FocusVisibleButton>
                 <LoadingButton
                     fullWidth
-                    disabled={!hasUnsavedChanges}
+                    disabled={
+                        !hasUnsavedChanges || (showExtra && !state.showChoices)
+                    }
                     loading={state.activity == "saving"}
                     color="accent"
                     onClick={handleSave}
@@ -951,12 +1009,14 @@ const suggestionsDialogDisabledButtonSx = (theme: Theme) => ({
 
 interface SuggestionOrChoiceListProps {
     items: SCItem[];
+    readOnly?: boolean;
     updates: PersonSuggestionUpdates;
     onUpdateItem: (item: SCItem, value: boolean | undefined) => void;
 }
 
 const SuggestionOrChoiceList: React.FC<SuggestionOrChoiceListProps> = ({
     items,
+    readOnly,
     updates,
     onUpdateItem,
 }) => (
@@ -989,7 +1049,7 @@ const SuggestionOrChoiceList: React.FC<SuggestionOrChoiceListProps> = ({
                     </Typography>
                     <SuggestionFaceList faces={item.previewFaces} />
                 </Stack>
-                {!item.fixed && (
+                {!readOnly && !item.fixed && (
                     <ToggleButtonGroup
                         value={itemValueFromUpdate(item, updates)}
                         exclusive

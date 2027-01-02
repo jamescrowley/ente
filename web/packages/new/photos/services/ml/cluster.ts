@@ -227,7 +227,7 @@ const sortFacesNewestOnesFirst = <T extends { faceID: string }>(
     return faces.sort((a, b) => sortTimeForFace(b) - sortTimeForFace(a));
 };
 
-const isBadFace = (face: Face) =>
+export const isBadFace = (face: Face) =>
     face.blur < 50 ||
     (face.blur < 200 && face.score < 0.85) ||
     isSidewaysFace(face);

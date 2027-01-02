@@ -9,7 +9,7 @@ import {
     updateOrCreateUserEntities,
     type CGroup,
 } from "../user-entity";
-import type { FaceCluster } from "./cluster";
+import { isBadFace, type FaceCluster } from "./cluster";
 import { forEachFaceIndex, savedFaceClusters, saveFaceClusters } from "./db";
 import { fileIDFromFaceID } from "./face";
 import {
@@ -17,6 +17,11 @@ import {
     saveRejectedClustersForCGroup,
 } from "./kvdb";
 import { dotProduct } from "./math";
+import {
+    minimumReferenceSimilarity,
+    referenceGroups,
+    referenceSimilarity,
+} from "./reference-faces";
 
 // Only cgroups sync; interacting with a local cluster promotes it.
 export interface CGroupUserEntityData {
@@ -259,6 +264,13 @@ export type PreviewableCluster = FaceCluster & {
 export interface PersonSuggestionsAndChoices {
     choices: (PreviewableCluster & { fixed?: boolean; assigned: boolean })[];
     suggestions: PreviewableCluster[];
+    extraMatches: PreviewableCluster[];
+    comparison: {
+        groups: number;
+        overlap: number;
+        bestRemaining?: number | undefined;
+        threshold: number;
+    };
 }
 
 export const _suggestionsAndChoicesForPerson = async (
@@ -293,21 +305,37 @@ export const _suggestionsAndChoicesForPerson = async (
     }
 
     const embeddingByFaceID = new Map<string, Float32Array>();
+    const goodFaces = new Set<string>();
     await forEachFaceIndex(({ faces }) => {
         for (const f of faces) {
             if (neededFaceIDs.has(f.faceID)) {
                 embeddingByFaceID.set(f.faceID, new Float32Array(f.embedding));
+                if (!isBadFace(f)) goodFaces.add(f.faceID);
             }
         }
     });
 
-    const personFaceEmbeddings = personClusters
-        .map(({ faces }) => faces.map((id) => embeddingByFaceID.get(id)))
-        .flat()
-        .filter((e) => !!e);
-
-    // Bound the quadratic pairwise comparison cost.
-    const sampledPersonEmbeddings = randomSample(personFaceEmbeddings, 50);
+    // Both methods use the same random sample for this review.
+    const sampledPersonIDs = randomSample(
+        personClusters.flatMap(({ faces }) =>
+            faces.filter((id) => embeddingByFaceID.has(id)),
+        ),
+        50,
+    );
+    const sampledPersonEmbeddings = sampledPersonIDs.map((id) =>
+        embeddingByFaceID.get(id)!,
+    );
+    const sampledIDs = new Set(sampledPersonIDs);
+    const references = personClusters.flatMap(({ faces }) =>
+        referenceGroups(
+            faces.flatMap((id) => {
+                const photo = fileIDFromFaceID(id);
+                return photo && sampledIDs.has(id) && goodFaces.has(id)
+                    ? [{ photo, embedding: embeddingByFaceID.get(id)! }]
+                    : [];
+            }),
+        ),
+    );
 
     const strictMedianSimilarityThreshold = 0.48;
     const relaxedMedianSimilarityThreshold = 0.46;
@@ -329,6 +357,20 @@ export const _suggestionsAndChoicesForPerson = async (
             continue;
         }
         multiFaceClusters.push(cluster);
+    }
+
+    const referenceMatches: [FaceCluster, number][] = [];
+    if (references.length) {
+        for (const cluster of localClusters) {
+            if (rejectedClusterIDs.has(cluster.id)) continue;
+            const candidate = sampledFacesByClusterID
+                .get(cluster.id)!
+                .filter((id) => goodFaces.has(id))
+                .map((id) => embeddingByFaceID.get(id)!);
+            const similarity = referenceSimilarity(references, candidate);
+            if (similarity !== undefined)
+                referenceMatches.push([cluster, similarity]);
+        }
     }
 
     const scoreClustersByMedianSimilarity = (clusters: FaceCluster[]) => {
@@ -452,12 +494,34 @@ export const _suggestionsAndChoicesForPerson = async (
     const choices = [firstChoice, ...restChoices];
 
     const suggestions = toPreviewableList(suggestedClusters.slice(0, 80));
+    const suggestedIDs = new Set(
+        suggestedClusters.map((cluster) => cluster.id),
+    );
+    const remaining = referenceMatches
+        .filter(([cluster]) => !suggestedIDs.has(cluster.id))
+        .sort(([, a], [, b]) => b - a);
+    const comparison = {
+        groups: references.length,
+        overlap: referenceMatches.filter(
+            ([cluster, score]) =>
+                suggestedIDs.has(cluster.id) &&
+                score >= minimumReferenceSimilarity,
+        ).length,
+        bestRemaining: remaining[0]?.[1],
+        threshold: minimumReferenceSimilarity,
+    };
+    const extraMatches = toPreviewableList(
+        remaining
+            .filter(([, score]) => score >= minimumReferenceSimilarity)
+            .slice(0, 80)
+            .map(([cluster]) => cluster),
+    );
 
     log.info(
         `Generated ${suggestions.length} suggestions for ${person.id} using ${suggestionMode} (${Date.now() - startTime} ms)`,
     );
 
-    return { choices, suggestions };
+    return { choices, suggestions, extraMatches, comparison };
 };
 
 export type PersonSuggestionUpdates = Map<
