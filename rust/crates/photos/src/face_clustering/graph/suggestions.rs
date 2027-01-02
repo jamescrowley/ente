@@ -5,6 +5,8 @@ use super::joins::is_good;
 use super::unreadable::UnreadableGate;
 use super::{GraphFace, unit_vector};
 
+const MIN_REFERENCE_PHOTOS: usize = 3;
+const REFERENCE_SIMILARITY: f64 = 0.8;
 const MAX_SUGGESTIONS: usize = 20;
 const MIN_MARGIN: f64 = -0.1;
 const SIZE_TIERS: [usize; 4] = [20, 10, 5, 1];
@@ -34,6 +36,7 @@ pub struct SuggestionTargets {
 struct GoodSum {
     sum: Vec<f64>,
     faces: usize,
+    reference: bool,
 }
 
 impl Default for SuggestionTargets {
@@ -53,6 +56,11 @@ impl SuggestionTargets {
             .or_default()
             .extend(faces.iter().map(|face| face.file_id));
         if let Some(sum) = GoodSum::of(&self.gate, faces) {
+            if sum.faces >= 2 * MIN_REFERENCE_PHOTOS {
+                for reference in sum.references(&self.gate, faces) {
+                    self.clusters.push((person, reference));
+                }
+            }
             self.clusters.push((person, sum));
         }
     }
@@ -200,12 +208,61 @@ impl GoodSum {
             }
             faces += 1;
         }
-        Some(Self { sum, faces })
+        Some(Self {
+            sum,
+            faces,
+            reference: false,
+        })
+    }
+
+    // A named cluster can span several ages or poses. Split it around two
+    // distant faces and keep only groups supported by distinct photos.
+    fn references(&self, gate: &UnreadableGate, faces: &[GraphFace<'_>]) -> Vec<Self> {
+        let good: Vec<_> = faces
+            .iter()
+            .filter(|face| is_good(gate, face))
+            .map(|face| (face.file_id, unit_vector(face.embedding)))
+            .collect();
+        let furthest = |direction: &[f64]| {
+            good.iter()
+                .min_by(|a, b| dot(&a.1, direction).total_cmp(&dot(&b.1, direction)))
+                .unwrap()
+        };
+        let first = &furthest(&self.sum).1;
+        let second = &furthest(first).1;
+        if dot(first, second) >= REFERENCE_SIMILARITY {
+            return Vec::new();
+        }
+        let mut groups = [HashSet::new(), HashSet::new()];
+        let mut sums = [vec![0.0; self.sum.len()], vec![0.0; self.sum.len()]];
+        for (photo, vector) in &good {
+            let group = usize::from(dot(vector, second) > dot(vector, first));
+            if groups[group].insert(*photo) {
+                for (total, value) in sums[group].iter_mut().zip(vector) {
+                    *total += value;
+                }
+            }
+        }
+        sums.into_iter()
+            .zip(groups)
+            .filter(|(_, photos)| photos.len() >= MIN_REFERENCE_PHOTOS)
+            .map(|(sum, photos)| Self {
+                sum,
+                faces: photos.len(),
+                reference: true,
+            })
+            .collect()
     }
 
     fn margin(&self, other: &Self) -> Option<f64> {
         let pairs = self.faces as f64 * other.faces as f64;
         let average = dot(&self.sum, &other.sum) / pairs;
+        if other.reference {
+            // Require a strong match even for large groups. Rank a match at
+            // the threshold alongside the weakest ordinary suggestions.
+            return (average >= REFERENCE_SIMILARITY)
+                .then(|| MIN_MARGIN + (average - REFERENCE_SIMILARITY));
+        }
         (average >= LOWEST_AVERAGE).then(|| average - average_bar(pairs))
     }
 }

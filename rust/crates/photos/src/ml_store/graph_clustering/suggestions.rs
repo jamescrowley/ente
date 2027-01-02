@@ -234,6 +234,51 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_recover_a_distinct_appearance_in_a_named_cluster() {
+        let (_directory, store) = open();
+        cluster(
+            &store,
+            "alice",
+            &[
+                (1, 0.0),
+                (2, 2.0),
+                (3, 4.0),
+                (4, 6.0),
+                (5, 80.0),
+                (6, 82.0),
+                (7, 84.0),
+            ],
+        );
+        store.assign_cluster_to_person("alice", "alice").unwrap();
+        cluster(&store, "older", &[(8, 85.0), (9, 87.0)]);
+        let expected = [("alice".to_owned(), "older".to_owned())];
+        assert_eq!(suggested(&store, Some("alice"), &[]), expected);
+        assert_eq!(suggested(&store, None, &[]), expected);
+        assert!(suggested(&store, None, &[("alice", "8_0")]).is_empty());
+
+        cluster(&store, "bob", &[(10, 85.0), (11, 87.0)]);
+        store.assign_cluster_to_person("bob", "bob").unwrap();
+        assert!(suggested(&store, Some("alice"), &[]).is_empty());
+        assert_eq!(
+            suggested(&store, None, &[]),
+            [("bob".to_owned(), "older".to_owned())]
+        );
+    }
+
+    #[test]
+    fn two_outliers_do_not_form_a_reference_group() {
+        let (_directory, store) = open();
+        cluster(
+            &store,
+            "alice",
+            &[(1, 0.0), (2, 2.0), (3, 4.0), (4, 6.0), (5, 80.0), (6, 82.0)],
+        );
+        store.assign_cluster_to_person("alice", "alice").unwrap();
+        cluster(&store, "other", &[(7, 85.0), (8, 87.0)]);
+        assert!(suggested(&store, None, &[]).is_empty());
+    }
+
+    #[test]
     fn unnamed_clusters_close_to_a_person_are_suggested_to_them() {
         let (_directory, store) = open();
         alice_and_two_unnamed_clusters(&store);
