@@ -2,9 +2,15 @@ import type { EnteFile } from "ente-media/file";
 import {
     _clusterFaces,
     collectClusterFaceMetas,
+    reconcileClusters,
     type ClusterFaceMeta,
 } from "ente-new/photos/services/ml/cluster";
+import { saveFaceClusters } from "ente-new/photos/services/ml/db";
 import type { FaceIndex } from "ente-new/photos/services/ml/face";
+import {
+    savedCGroups,
+    type CGroup,
+} from "ente-new/photos/services/user-entity";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("ente-new/photos/services/user-entity", () => ({
@@ -71,6 +77,41 @@ describe("ML face clustering memory-bounded loading", () => {
 
         expect(metas).toEqual([{ faceID: "1_0", isBadFace: false }]);
         expect("embedding" in metas[0]!).toBe(false);
+    });
+
+    it("removes assigned faces from local groups while keeping other faces in the same photos", async () => {
+        const faces = ["1_0", "2_0", "3_0", "4_0", "5_0", "6_0"];
+        const named = { id: "named", faces };
+        const person = {
+            id: "person",
+            updatedAt: 1,
+            data: { assigned: [named], rejectedFaceIDs: ["1_1"] },
+        } as CGroup;
+        vi.mocked(savedCGroups)
+            .mockResolvedValueOnce([person])
+            .mockResolvedValueOnce([person]);
+        mockSavedFaceClusters.mockResolvedValueOnce([
+            { id: "duplicate", faces: faces.slice() },
+            { id: "mixed", faces: ["1_0", "1_1", "2_1"] },
+        ]);
+        const load = vi.fn();
+        const { clusters, modifiedClusterIDs } = await _clusterFaces(
+            [...faces, "1_1", "2_1"].map((faceID) => ({
+                faceID,
+                isBadFace: false,
+            })),
+            faces.map((_, i) => makeFile(i + 1, i)),
+            load,
+            vi.fn(),
+            "ml-sync",
+        );
+        await reconcileClusters(clusters, modifiedClusterIDs, "test-key");
+
+        expect(load).not.toHaveBeenCalled();
+        expect(modifiedClusterIDs.size).toBe(0);
+        expect(saveFaceClusters).toHaveBeenLastCalledWith([
+            { id: "mixed", faces: ["1_1", "2_1"] },
+        ]);
     });
 
     it("skips loading embeddings when all faces are already clustered", async () => {

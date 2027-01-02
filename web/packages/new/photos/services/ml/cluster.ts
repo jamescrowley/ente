@@ -105,14 +105,23 @@ export const _clusterFaces = async (
         }
     }
 
+    const remoteClusterIDs = new Set(clusters.map(({ id }) => id));
+    const remoteClusterCount = clusters.length;
     clusters = clusters.concat(await savedFaceClusters());
 
     const faceIDToClusterID = new Map<string, string>();
 
     const faceIDToClusterIndex = new Map<string, number>();
 
-    // Remote assignments precede and override duplicate local assignments.
+    // A remote assignment can arrive after a different local cluster was
+    // saved. Remove its faces from that cluster before saving it again.
     for (const [i, cluster] of clusters.entries()) {
+        if (i >= remoteClusterCount) {
+            if (remoteClusterIDs.has(cluster.id)) continue;
+            cluster.faces = cluster.faces.filter(
+                (faceID) => !faceIDToClusterID.has(faceID),
+            );
+        }
         for (const faceID of cluster.faces) {
             if (!faceIDToClusterID.has(faceID)) {
                 faceIDToClusterID.set(faceID, cluster.id);
@@ -370,7 +379,9 @@ export const reconcileClusters = async (
     }
 
     await saveFaceClusters(
-        clusters.filter(({ id }) => !isRemoteClusterID.has(id)),
+        clusters.filter(
+            ({ id, faces }) => faces.length > 0 && !isRemoteClusterID.has(id),
+        ),
     );
 
     if (changedCGroups.length) await pullUserEntities("cgroup", masterKey);
